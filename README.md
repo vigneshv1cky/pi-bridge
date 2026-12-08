@@ -160,7 +160,7 @@ The decision on 2026-12-08 stands: read LinkedIn as text. JSON capture now keeps
 
 | Behaviour | Why |
 |---|---|
-| **Groups, closed in order** | Grouping is on. Chrome saves a group whose *window* closes, producing a chip in the bookmarks bar that no API can reach. So `pi_close_all` creates a blank tab first, ungroups, closes its tabs, and leaves the window standing: the group dies with its last tab and nothing is left to save. Verified by eye on 2026-12-08, because the API cannot see saved groups |
+| **Groups, closed in order** | Grouping is on. Chrome saves a group whose *window* closes, producing a chip in the bookmarks bar that no API can reach. So `pi_close_all` creates a blank tab first, ungroups, closes its tabs, and removes the window only after finding no group in it. Verified by eye on 2026-12-08, because the API cannot see saved groups |
 | **Self-reload** | The server watches `extension/`, closes its window and asks the extension to reload. It cannot bootstrap a worker that predates the `reload` command, and Chrome still prompts for new permissions |
 | **One server owns the port** | A second instance proxies to the first; the HTTP door on 8792 lets `pb` reuse a running server |
 | **Trusted input** | Clicks and keys go through the debugger, because a synthesised event is untrusted and rich widgets ignore it |
