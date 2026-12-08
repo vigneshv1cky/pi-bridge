@@ -664,6 +664,11 @@ async function handle(cmd) {
             const shortest = Math.min(...match.map((el) => (el.textContent || '').trim().length));
             match = match.filter((el) => (el.textContent || '').trim().length === shortest);
           }
+          if (match.length > 1) {
+            // a button and its inner span both match: keep the element that is actually clickable
+            const controls = match.filter((el) => /^(BUTTON|A|INPUT|LABEL|LI|TD)$/.test(el.tagName));
+            if (controls.length) match = [controls[0]];
+          }
           if (match.length !== 1) return { matched: match.length };
           const el = match[0];
           const forId = el.getAttribute && el.getAttribute('for');
