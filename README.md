@@ -86,7 +86,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
 | `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Roughly four times faster than asking one at a time for a handfu |
 | `pi_text` | Read the visible text of the last page Pi opened. |
-| `pi_click` | Click the single element matching a CSS selector. Refuses when the selector matches more than one element. |
+| `pi_click` | Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches. |
 | `pi_screenshot` | Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length. |
 | `pi_tabs` | List the tabs Pi opened. Never includes the owner's tabs. |
 | `pi_close` | Close one tab Pi opened. |

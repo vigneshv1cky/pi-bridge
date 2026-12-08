@@ -650,6 +650,22 @@ async function handle(cmd) {
     }
     case 'click': {
       const id = cmd.tabId || (await lastUsedTab());
+      // text=... clicks the one element whose visible label matches, for buttons with no id
+      if ((cmd.selector || '').startsWith('text=')) {
+        const want = cmd.selector.slice(5).trim();
+        const hit = await run(id, (spec) => {
+          const all = [...document.querySelectorAll('button, a, [role=button], input[type=submit], input[type=button]')];
+          const match = all.filter((el) => {
+            const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+            return label.toLowerCase() === spec.want.toLowerCase();
+          });
+          if (match.length !== 1) return { matched: match.length };
+          match[0].click();
+          return { matched: 1, clicked: (match[0].innerText || '').slice(0, 40) };
+        }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
+        lastUsed.set(id, Date.now());
+        return { tabId: id, ...hit };
+      }
       const hit = await run(id, (sel) => {
         const els = [...document.querySelectorAll(sel)];
         if (els.length !== 1) return { matched: els.length };

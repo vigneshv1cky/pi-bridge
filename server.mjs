@@ -169,7 +169,7 @@ const TOOLS = [
       limit: { type: 'number' } }, required: ['urls'] } },
   { name: 'pi_text', description: 'Read the visible text of the last page Pi opened.',
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, limit: { type: 'number' } } } },
-  { name: 'pi_click', description: 'Click the single element matching a CSS selector. Refuses when the selector matches more than one element.',
+  { name: 'pi_click', description: 'Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches.',
     inputSchema: { type: 'object', properties: { selector: { type: 'string' }, tabId: { type: 'number' } }, required: ['selector'] } },
   { name: 'pi_screenshot', description: 'Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length.',
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, fullPage: { type: 'boolean' } } } },
