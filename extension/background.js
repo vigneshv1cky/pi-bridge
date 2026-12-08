@@ -657,7 +657,8 @@ async function handle(cmd) {
           const label = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '')
             .replace(/\s+/g, ' ').trim().toLowerCase();
           const all = [...document.querySelectorAll('button, a, [role=button], label, li, td, span, div, input[type=submit], input[type=button]')];
-          let match = all.filter((el) => label(el) === spec.want);
+          const want = spec.want.toLowerCase();
+          let match = all.filter((el) => label(el) === want);
           if (match.length > 1) {
             // the deepest match is the control; ancestors carry the same text
             const shortest = Math.min(...match.map((el) => (el.textContent || '').trim().length));
