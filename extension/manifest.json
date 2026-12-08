@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Pi Bridge",
+  "version": "0.1.0",
+  "description": "Lets Pi read and drive pages in a window of its own. Never raises a window and never touches your tabs.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "scripting",
+    "alarms",
+    "debugger",
+    "sessions",
+    "downloads",
+    "bookmarks"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Pi Bridge",
+    "default_icon": {
+      "16": "icons/pi-16.png",
+      "32": "icons/pi-32.png",
+      "48": "icons/pi-48.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icons/pi-16.png",
+    "32": "icons/pi-32.png",
+    "48": "icons/pi-48.png",
+    "128": "icons/pi-128.png"
+  }
+}

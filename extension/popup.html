@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  :root { color-scheme: light dark }
+  body { font: 13px/1.4 -apple-system, Helvetica, sans-serif; margin: 14px; width: 300px; }
+  h1 { font-size: 13px; margin: 0 0 8px }
+  input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit;
+          border: 1px solid #8888; border-radius: 6px; background: transparent; color: inherit }
+  button { margin-top: 8px; width: 100%; padding: 7px; font: inherit; border-radius: 6px;
+           border: 0; background: #4d9abf; color: #fff; cursor: pointer }
+  p { margin: 8px 0 0; opacity: .75 }
+  code { user-select: all }
+  .ok { color: #2e7d32 } .bad { color: #c62828 }
+</style></head>
+<body>
+  <h1>Pi Bridge token</h1>
+  <p>Run <code>cat ~/.pi-bridge/token</code> and paste it here. The server prints the path when it starts.</p>
+  <input id="token" placeholder="paste the token" spellcheck="false" autocomplete="off">
+  <button id="save">Save</button>
+  <p id="state"></p>
+  <script src="popup.js"></script>
+</body></html>

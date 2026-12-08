@@ -1,0 +1,25 @@
+{
+  "name": "pi-bridge",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "MCP server and Chrome extension that let an AI agent browse your signed-in Chrome in a window of its own, without taking focus",
+  "bin": {
+    "pi-bridge": "server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vigneshv1cky/pi-bridge.git"
+  },
+  "keywords": [
+    "mcp",
+    "chrome-extension",
+    "browser-automation",
+    "ai-agent",
+    "browser-mcp"
+  ]
+}

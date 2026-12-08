@@ -1,0 +1,178 @@
+# Pi Bridge
+
+An MCP server plus a Chrome extension that let an AI agent browse **through your own signed-in Chrome**, in a window of its own, never taking your focus or touching your tabs.
+
+Twenty-seven tools for reading, extracting, paginating, typing, uploading, downloading, screenshotting and inspecting Chrome — driven over MCP, from a local socket, with no cloud in the path.
+
+Not affiliated with, or endorsed by, Pi or its authors. The name refers to the agent it was built for; the code speaks plain MCP.
+
+MIT licensed. Issues and pull requests welcome.
+
+It gives the agent its own place to work: **a window it creates with focus left off, tabs reused when idle, and nothing ever opened beside the owner's own.**
+
+It replaces the pattern of opening tabs in the owner's window, which steals focus and leaves tabs he has to clear up.
+
+## How it fits together
+
+```
+Pi  ── MCP over stdio ──►  server.mjs  ── WebSocket on 127.0.0.1:8791 ──►  extension
+                                                                          │
+                                                          window (unfocused)
+```
+
+The extension owns the browser side; the server only relays. Nothing is written to disk except the tab list in the extension's session storage.
+
+## Install
+
+1. **Load the extension.** Open `chrome://extensions`, switch on Developer mode, choose *Load unpacked*, and select `extension/` in this repository.
+2. **Start the server** from this directory:
+
+```
+node server.mjs
+```
+
+3. **Give the extension its token.** The server prints the path on start; run `cat ~/.pi-bridge/token`, click the Pi Bridge toolbar icon and paste it. One token per machine, generated on first run, never in this repository.
+
+4. **Point your agent at it** by adding this to `~/.pi/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "pi-bridge": { "command": "node", "args": ["/Users/vigneshmurugan/dotfiles/tools/pi-bridge/server.mjs"] }
+  }
+}
+```
+
+The agent then talks to it over stdio and needs no port of its own.
+
+## From a shell
+
+```
+~/dotfiles/tools/pi-bridge/pb pi_status
+~/dotfiles/tools/pi-bridge/pb pi_navigate '{"url":"https://example.com"}'
+```
+
+`pb` posts to a long-lived server on `127.0.0.1:8792` if one is running, and otherwise makes a one-off stdio call — a background process started from a shell dies with that shell, so the fallback is not optional. The extension socket is `127.0.0.1:8791`; a second server proxies to the first instead of failing.
+
+## Tools
+
+| Tool | Does |
+|---|---|
+<!-- tools:start -->
+<!-- generated from server.mjs by docs.mjs; do not edit by hand -->
+**27 tools.**
+
+| Tool | What it does |
+|---|---|
+| `pi_navigate` | Open a URL in its own window without taking focus. Reuses an idle tab when one is free, and asking for the same page twice costs 2 ms. |
+| `pi_status` | Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a  |
+| `pi_json` | Catch the JSON a page fetches for itself. Usually cleaner than scraping markup: fields arrive labelled and layout changes do not break it. |
+| `pi_collect` | Walk a paginated list: extract rows, click the next control, repeat until it disappears. Returns every row it saw. |
+| `pi_type` | Type into a field and optionally submit the form. Fires the input and change events a real keystroke would, so frameworks notice. |
+| `pi_upload` | Set files on a file input by path. Only the browser can do this; a script cannot. |
+| `pi_download` | Download a URL to disk and report when it finished, with the saved path and size. For CSVs, PDFs and exports that never appear in the DOM. |
+| `pi_media` | State of any media element on the page: paused, muted, position, duration. Use it to wait for playback instead of sleeping. |
+| `pi_scroll` | Scroll the page to the bottom, the top, or by an amount, then report how much the page grew — the way infinite feeds load more. |
+| `pi_press` | Send any key, with modifiers, through the debugger so the page trusts it. |
+| `pi_signed_in` | Say whether the page is a login wall or a signed-in view, so an empty result is never mistaken for an empty page. |
+| `pi_inventory` | Read-only list of every Chrome window and its tabs, including the owner's. Never activates, groups or closes anything. |
+| `pi_closed` | Recently closed windows and tabs Chrome still remembers, with a session id for each. Read only. |
+| `pi_restore` | Reopen a closed window or tab by the session id that pi_closed returned. |
+| `pi_bookmarks` | Search Chrome bookmarks by title or url, read only. Folders and individual entries both come back, marked. |
+| `pi_saved_groups` | List saved tab groups Chrome left in the bookmarks bar under an exact title. Reads only. |
+| `pi_saved_groups_delete` | Delete saved-group bookmarks by id. Refuses ids that were not returned by pi_saved_groups in this session. |
+| `pi_reset` | Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups. |
+| `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
+| `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
+| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Roughly four times faster than asking one at a time for a handfu |
+| `pi_text` | Read the visible text of the last page Pi opened. |
+| `pi_click` | Click the single element matching a CSS selector. Refuses when the selector matches more than one element. |
+| `pi_screenshot` | Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length. |
+| `pi_tabs` | List the tabs Pi opened. Never includes the owner's tabs. |
+| `pi_close` | Close one tab Pi opened. |
+| `pi_close_all` | Close every tab Pi opened and remove its window. |
+<!-- tools:end -->
+
+## From a shell
+
+```
+~/dotfiles/tools/pi-bridge/pb pi_status
+~/dotfiles/tools/pi-bridge/pb pi_navigate '{"url":"https://example.com"}'
+```
+
+`pb` posts to a long-lived server on `127.0.0.1:8792` if one is running, and otherwise makes a one-off stdio call — a background process started from a shell dies with that shell, so the fallback is not optional. The extension socket is `127.0.0.1:8791`; a second server proxies to the first instead of failing.
+
+## Tools
+
+| Tool | Does |
+|---|---|
+| Group | Tools |
+|---|---|
+| **Navigate** | `pi_navigate` (reuses an open tab, ignores a trailing slash), `pi_wait_for`, `pi_scroll` (moves the real scroll container and reports how much the page grew) |
+| **Read** | `pi_text` (optionally across every frame), `pi_extract` (selectors in, rows out, shadow roots included), `pi_read_many` (parallel), `pi_json` (each body kept with its url, status and type), `pi_signed_in` (login wall or signed-in page) |
+| **Act** | `pi_click`, `pi_type` (trusted click, then trusted keys), `pi_press` (any key, with modifiers) |
+| **Files** | `pi_download` (saves and reports path and size), `pi_upload` (sets a file input, the only way a browser allows it) |
+| **Capture** | `pi_screenshot` (viewport or full page at half scale) |
+| **Lists** | `pi_collect` (paginated walk) |
+| **Windows** | `pi_inventory`, `pi_tabs`, `pi_closed`, `pi_restore`, `pi_close`, `pi_close_all`, `pi_reset`, `pi_status` |
+| **Bookmarks** | `pi_saved_groups`, `pi_saved_groups_delete` (exact title, whitelisted ids) |
+
+## Guarantees, by construction
+
+- The window is created with `focused: false` and never raised.
+- Every tab is created with `active: false` inside that window, so nothing takes focus.
+- The window is never emptied while a group exists: a blank tab is placed first, so the group cannot outlive it.
+- Tabs outside that window are never touched: the extension only knows the ids it created.
+- Groups die with their last tab before the window is allowed to close, so Chrome never saves one.
+- A tab idle for two minutes is reused before a new one opens.
+
+## Security
+
+The socket binds to loopback and requires a shared token, sent as a WebSocket subprotocol. It is obfuscation rather than real authentication: any process on this machine that reads the source can present the same token. The token exists so an accidental connection fails, not so a determined local process is stopped.
+
+Rotate it by editing `TOKEN` in `extension/background.js` and `DEFAULT_TOKEN` in `server.mjs`, then reload the extension.
+
+## Status, verified 2026-12-08
+
+| Check | Result |
+|---|---|
+| Navigate into its own window | one tab, created inactive |
+| Text of the page | returned |
+| Screenshot | 223 KB JPEG, debugger fallback available |
+| Tabs listed | only its own |
+| Close all | tab and window removed |
+| Owner's active tab, before and after | **unchanged** |
+| Owner's window | no tab of Pi's ever appears in it |
+
+The seed `about:blank` tab that the window is born with is now reused for the first navigation instead of being left behind.
+
+## Known limits
+
+| Site | What works | What does not |
+|---|---|---|
+| LinkedIn | reading as text, and driving it: a trusted click plus trusted keys run its search box | extraction: markup is generated at runtime with no stable selectors, and results arrive as JSON after load, so selectors match nothing |
+| eBay, Newegg | extraction, pagination, JSON capture | prompts mixed into results, filtered by title |
+| Any page behind a login | everything, via the owner's own Chrome | pages that refuse automated browsers entirely |
+
+The decision on 2026-12-08 stands: read LinkedIn as text. JSON capture now keeps each body with its url, so the payload can be identified, but its results still carry no selectors worth extracting — use the results URL, then read.
+
+## Behaviour worth knowing
+
+| Behaviour | Why |
+|---|---|
+| **Groups, closed in order** | Grouping is on. Chrome saves a group whose *window* closes, producing a chip in the bookmarks bar that no API can reach. So `pi_close_all` creates a blank tab first, ungroups, closes its tabs, and leaves the window standing: the group dies with its last tab and nothing is left to save. Verified by eye on 2026-12-08, because the API cannot see saved groups |
+| **Self-reload** | The server watches `extension/`, closes its window and asks the extension to reload. It cannot bootstrap a worker that predates the `reload` command, and Chrome still prompts for new permissions |
+| **One server owns the port** | A second instance proxies to the first; the HTTP door on 8792 lets `pb` reuse a running server |
+| **Trusted input** | Clicks and keys go through the debugger, because a synthesised event is untrusted and rich widgets ignore it |
+| **Sweeping leftovers** | `pi_reset` removes its window, then closes any window whose every tab is `about:blank` and which is not focused. Reloads used to leave those behind |
+| **Readiness from the tab** | Navigation waits on the tab's url and status, not an injected script, which is what made short pages cost the full timeout |
+
+## Regenerating the tool list
+
+The table above is generated, not typed:
+
+```
+node ~/dotfiles/tools/pi-bridge/docs.mjs
+```
+
+It reads `server.mjs` and rewrites everything between the markers in this file, so the count and the names cannot drift from the code. Run it after adding or renaming a tool.

@@ -1,0 +1,790 @@
+// Pi Bridge: every tab lives in one group, inside a window that is never focused.
+const PORT = 8791;
+let TOKEN = null;        // pasted once into the popup, kept in chrome.storage.local
+const GROUP_TITLE = 'Pi';
+const IDLE_MS = 120000;          // a tab unused this long may be reused
+let agentWindow;
+let socket;
+const lastUsed = new Map();      // tabId -> ms
+const opened = new Set();        // tabs this extension created
+
+const log = (...a) => console.log('[pi-bridge]', ...a);
+
+const STORE = 'agentWindow';
+
+async function rememberWindow(id) {
+  agentWindow = id;
+  await chrome.storage.session.set({ [STORE]: id }).catch(() => undefined);
+}
+
+async function windowsWithPiGroup() {
+  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []);
+  return [...new Set(groups.map(g => g.windowId))];
+}
+
+// Close every tab sitting in a "Pi" group, anywhere, then remove windows left empty.
+// Groups can end up in the owner's window from an earlier version, so this cleans by group,
+// not by the extension's own bookkeeping.
+async function sweep(keep) {
+  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []);
+  const keepGroupIds = new Set();
+  if (typeof keep === 'number') {
+    for (const g of await chrome.tabGroups.query({ windowId: keep, title: GROUP_TITLE }).catch(() => [])) keepGroupIds.add(g.id);
+  }
+  const doomed = new Set();
+  for (const g of groups) if (!keepGroupIds.has(g.id)) {
+    for (const t of await chrome.tabs.query({ groupId: g.id }).catch(() => [])) {
+      if (t.id && opened.has(t.id)) doomed.add(t.id);   // ours this session only
+    }
+  }
+  let closed = 0;
+  const doomedList = [...doomed];
+  if (doomedList.length) await chrome.tabs.ungroup(doomedList).catch(() => undefined);
+  for (const id of doomedList) { await chrome.tabs.remove(id).catch(() => undefined); opened.delete(id); closed++; }
+  // windows that held only those tabs are now blank: remove them if they are not the keeper
+  const windows = await chrome.windows.getAll({ populate: true });
+  for (const w of windows) {
+    if (w.id === keep) continue;
+    const tabs = w.tabs || [];
+    const emptyish = tabs.length === 0 || tabs.every(t => t.url === 'about:blank' && t.active);
+    const hadPi = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length === 0;
+    if (hadPi && emptyish && w.type === 'normal' && (await chrome.windows.getAll()).length > 1) {
+      await chrome.windows.remove(w.id).catch(() => undefined);
+    }
+  }
+  return closed;
+}
+
+async function adoptOrCreate() {
+  const kept = (await chrome.storage.session.get(STORE).catch(() => ({})))[STORE];
+  if (typeof kept === 'number') {
+    const w = await chrome.windows.get(kept).catch(() => undefined);
+    if (w) { agentWindow = kept; return agentWindow; }
+  }
+  // reuse any existing Pi window rather than opening another
+  const existing = (await windowsWithPiGroup())[0];
+  if (typeof existing === 'number') {
+    const win = await chrome.windows.get(existing, { populate: true }).catch(() => undefined);
+    if (win) {
+      agentWindow = existing;
+      // do NOT add these to `opened`: after a restart we cannot prove we created them,
+      // and closing a tab we did not create is how the owner's window got emptied
+      await rememberWindow(existing);
+      return agentWindow;
+    }
+  }
+  return undefined;
+}
+
+async function ensureWindow() {
+  if (agentWindow !== undefined) {
+    const w = await chrome.windows.get(agentWindow).catch(() => undefined);
+    if (w) return agentWindow;
+  }
+  // no adoption: a window that was not opened by this worker may hold the owner's tabs
+  // 1440x950: a 1280x807 window made LinkedIn serve a skeleton instead of a feed
+  const made = await chrome.windows.create({ focused: false, type: 'normal', url: 'about:blank',
+                                             width: 1440, height: 950, left: 0, top: 0 });
+  await rememberWindow(made.id);
+  const first = made.tabs?.[0];
+  if (first?.id) { opened.add(first.id); if (GROUPING) await groupIt(first.id); }
+  return agentWindow;
+}
+
+const GROUPING = true;    // groups are fine: ungroup or empty them and the group is gone
+
+async function groupIt(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (agentWindow !== undefined && tab.windowId !== agentWindow) return;   // his tabs are never grouped
+  const existing = (await chrome.tabGroups.query({ windowId: tab.windowId })).find(g => g.title === GROUP_TITLE);
+  if (existing) await chrome.tabs.group({ groupId: existing.id, tabIds: [tabId] });
+  else {
+    const id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
+    await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: 'purple' });
+  }
+}
+
+async function idleTab() {
+  if (agentWindow === undefined) return undefined;
+  const now = Date.now();
+  const tabs = await chrome.tabs.query({ windowId: agentWindow });
+  return tabs.find(t => t.id && opened.has(t.id) && now - (lastUsed.get(t.id) || 0) >= IDLE_MS);
+}
+
+async function tabFor(url) {
+  // make sure the window exists first, so its seed about:blank tab can be used rather than stranded
+  const win = await ensureWindow();
+  const mine = await chrome.tabs.query({ windowId: win });
+  const blank = mine.find(t => t.id && opened.has(t.id) && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
+  if (blank) { await chrome.tabs.update(blank.id, { url }); return blank.id; }
+  const idle = await idleTab();
+  if (idle) { await chrome.tabs.update(idle.id, { url }); return idle.id; }
+  const made = await chrome.tabs.create({ url, active: false, windowId: win });
+  opened.add(made.id);
+  if (GROUPING) await groupIt(made.id);
+  return made.id;
+}
+
+// 'complete' waits for every image and tracking pixel; readers only need the DOM
+async function waitReady(tabId, want = 'interactive', ms = 15000) {
+  const order = { loading: 0, interactive: 1, complete: 2 };
+  const target = order[want] ?? 1;
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    const state = await chrome.scripting.executeScript({
+      target: { tabId }, func: () => document.readyState,
+    }).then(([r]) => r?.result).catch(() => 'loading');
+    if ((order[state] ?? 0) >= target) return state;
+    await new Promise(r => setTimeout(r, 60));
+  }
+  return 'timeout';
+}
+
+
+// LinkedIn and several modern sites render inside shadow roots; querySelectorAll
+// stops at the boundary, so walk every shadow root before giving up.
+function deepAll(selector) {
+  const found = [];
+  const roots = [document];
+  const seen = new Set();
+  while (roots.length) {
+    const root = roots.pop();
+    if (!root || seen.has(root)) continue;
+    seen.add(root);
+    root.querySelectorAll(selector).forEach((n) => found.push(n));
+    root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) roots.push(el.shadowRoot); });
+  }
+  return found;
+}
+
+async function run(tabId, fn, args) {
+  const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func: fn, args: args || [] });
+  return result;
+}
+
+// the same script in every frame: iframes hold lists, payments and logins the top document cannot see
+async function runFrames(tabId, fn, args) {
+  const out = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: fn, args: args || [] })
+    .catch(() => []);
+  return out.map((r, i) => ({ frame: r.frameId ?? i, result: r.result }));
+}
+
+let netWatch = null;              // { tabId, ids:Set }
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!netWatch || source.tabId !== netWatch.tabId) return;
+  if (method === 'Network.responseReceived') {
+    const r = params.response || {};
+    netWatch.ids.set(params.requestId, { url: r.url || '', mime: r.mimeType || '', status: r.status || 0 });
+  }
+});
+
+// keys sent through the debugger are trusted: sites cannot tell them from the owner's
+async function withDebugger(tabId, fn) {
+  const target = { tabId };
+  await chrome.debugger.attach(target, '1.3');
+  try { return await fn(target); } finally { await chrome.debugger.detach(target).catch(() => undefined); }
+}
+
+async function trustedClick(tabId, rect) {
+  return withDebugger(tabId, async (target) => {
+    const x = Math.round(rect.x + rect.width / 2);
+    const y = Math.round(rect.y + rect.height / 2);
+    const base = { x, y, button: 'left', clickCount: 1 };
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
+    return { clicked: { x, y } };
+  });
+}
+
+async function trustedKeys(tabId, text, submit) {
+  return withDebugger(tabId, async (target) => {
+    if (text) await chrome.debugger.sendCommand(target, 'Input.insertText', { text });
+    if (submit) {
+      const base = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+      await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: '\r' });
+      await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    }
+    return { trusted: true, typed: !!text, submitted: !!submit };
+  });
+}
+
+async function handle(cmd) {
+  switch (cmd.type) {
+    case 'reload':
+      // reply first, then restart; a reload mid-reply would lose the answer
+      setTimeout(() => chrome.runtime.reload(), 150);
+      return { reloading: true };
+    case 'ping':
+      return { pong: true, version: chrome.runtime.getManifest().version, window: agentWindow,
+               tabs: opened.size, socket: socket && socket.readyState };
+    case 'status': {
+      const piWindows = await windowsWithPiGroup();
+      const all = await chrome.windows.getAll();
+      return { version: chrome.runtime.getManifest().version, window: agentWindow,
+               piWindows: piWindows.length, windows: all.length,
+               tabs: [...opened].length, idleReuseMs: IDLE_MS, port: PORT };
+    }
+    case 'inventory': {
+      // read-only: every window and its tabs, so nobody needs a second extension to look
+      const wins = await chrome.windows.getAll({ populate: true });
+      const mine = new Set(opened);
+      return {
+        windows: wins.map((w) => ({
+          id: w.id, focused: w.focused, tabs: (w.tabs || []).length,
+          list: (w.tabs || []).map((t) => ({
+            id: t.id, mine: mine.has(t.id), group: t.groupId,
+            active: t.active, title: (t.title || '').slice(0, 70), url: (t.url || '').slice(0, 90),
+          })),
+        })),
+      };
+    }
+    case 'closedSessions': {
+      const recent = await chrome.sessions.getRecentlyClosed({ maxResults: 25 });
+      return { recent: recent.map((s) => ({
+        id: s.tab ? 'tab:' + s.tab.sessionId : 'win:' + s.window.sessionId,
+        kind: s.tab ? 'tab' : 'window',
+        title: s.tab ? s.tab.title : (s.window.tabs || []).map(t => t.title).slice(0, 3).join(' | '),
+        tabs: s.tab ? 1 : (s.window.tabs || []).length,
+        when: s.lastModified,
+      })) };
+    }
+    case 'restoreSession': {
+      const sessionId = String(cmd.id || '').replace(/^(tab|win):/, '');
+      await chrome.sessions.restore(sessionId);
+      return { restored: cmd.id };
+    }
+    case 'bookmarks': {
+      const q = cmd.q || '';
+      const found = q ? await chrome.bookmarks.search(q) : (await chrome.bookmarks.getTree()).flatMap(function walk(n) {
+        const out = [n]; for (const c of n.children || []) out.push(...walk(c)); return out;
+      });
+      return { query: q, count: found.length, items: found.slice(0, cmd.limit || 40).map((b) => ({
+        id: b.id, title: b.title, url: b.url || '', folder: !b.url, parent: b.parentId || '' })) };
+    }
+    case 'savedGroups': {
+      // a saved group is a folder bookmark; match the exact title, never a prefix
+      const wanted = (cmd.title || GROUP_TITLE).toLowerCase();
+      const mode = cmd.match || 'exact';
+      const tree = await chrome.bookmarks.getTree();
+      const found = [];
+      const walk = (node) => {
+        for (const child of node.children || []) {
+          const isFolder = !child.url;
+          const name = (child.title || '').trim().toLowerCase();
+          const hit = mode === 'prefix' ? name.startsWith(wanted) : name === wanted;
+          if (isFolder && hit) {
+            found.push({ id: child.id, title: child.title, tabs: (child.children || []).length,
+                         urls: (child.children || []).slice(0, 3).map(c => c.url || '') });
+          }
+          walk(child);
+        }
+      };
+      walk(tree[0]);
+      return { title: cmd.title || GROUP_TITLE, found };
+    }
+    case 'deleteSavedGroups': {
+      const removed = [], failed = [];
+      for (const id of cmd.ids || []) {
+        await chrome.bookmarks.removeTree(id).then(() => removed.push(id)).catch(() => failed.push(id));
+      }
+      return { removed, failed };
+    }
+    case 'reset': {
+      const closed = await sweep(undefined);
+      if (agentWindow !== undefined) {
+        const ids = [...opened];
+        if (ids.length) { await chrome.tabs.ungroup(ids).catch(() => undefined); await new Promise((r) => setTimeout(r, 200)); }
+        for (const id of ids) await chrome.tabs.remove(id).catch(() => undefined);
+        const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
+        // only remove the window once it holds no tab of anyone's, and no group survives in it
+        const groupsLeft = (await chrome.tabGroups.query({ windowId: agentWindow }).catch(() => [])).length;
+        if (!left.length && !groupsLeft) await chrome.windows.remove(agentWindow).catch(() => undefined);
+        if (!left.length && !groupsLeft) agentWindow = undefined;
+      }
+      opened.clear(); agentWindow = undefined;
+      await chrome.storage.session.remove(STORE).catch(() => undefined);
+      // sweep leftovers: only windows whose every tab is a blank page, never a window holding
+      // anything the owner might want
+      let swept = 0;
+      const all = await chrome.windows.getAll({ populate: true }).catch(() => []);
+      for (const w of all) {
+        const tabs = w.tabs || [];
+        const blankOnly = tabs.length > 0 && tabs.every((t) => (t.url || '') === 'about:blank' || (t.pendingUrl || '') === 'about:blank');
+        if (blankOnly && !w.focused) { await chrome.windows.remove(w.id).catch(() => undefined); swept++; }
+      }
+      return { strayWindowsClosed: closed, blankWindowsSwept: swept, windowsLeft: (await windowsWithPiGroup()).length };
+    }
+    case 'extract': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const rows = await run(id, (spec) => {
+        const nodes = (() => {
+          const out = []; const roots = [document]; const seen = new Set();
+          while (roots.length) {
+            const root = roots.pop();
+            if (!root || seen.has(root)) continue;
+            seen.add(root);
+            root.querySelectorAll(spec.container).forEach((n) => out.push(n));
+            root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) roots.push(el.shadowRoot); });
+          }
+          return out;
+        })();
+        return nodes.slice(0, spec.limit || 60).map((el) => {
+          const row = {};
+          for (const [key, sel] of Object.entries(spec.fields || {})) {
+            if (sel.startsWith('@')) { row[key] = (el.getAttribute(sel.slice(1)) || '').trim(); continue; }
+            const found = el.querySelector(sel);
+            row[key] = found ? (found.innerText || found.textContent || '').replace(/\s+/g, ' ').trim() : '';
+          }
+          return row;
+        });
+      }, [cmd]);
+      lastUsed.set(id, Date.now());
+      return { tabId: id, count: (rows || []).length, rows: rows || [] };
+    }
+    case 'waitFor': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const until = Date.now() + (cmd.timeout || 10000);
+      while (Date.now() < until) {
+        const found = await run(id, (spec) => {
+          if (spec.selector) return document.querySelectorAll(spec.selector).length > 0;
+          if (spec.text) return (document.body.innerText || '').includes(spec.text);
+          return true;
+        }, [cmd]).catch(() => false);
+        if (found) return { tabId: id, found: true, ms: (cmd.timeout || 10000) - (until - Date.now()) };
+        await new Promise(r => setTimeout(r, 120));
+      }
+      return { tabId: id, found: false };
+    }
+    case 'json': {
+      // attach first, then navigate, so the responses of this load are the ones we catch
+      const win = await ensureWindow();
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
+      opened.add(tab.id);
+      if (GROUPING) await groupIt(tab.id);
+      const target = { tabId: tab.id };
+      await chrome.debugger.attach(target, '1.3');
+      try {
+        await chrome.debugger.sendCommand(target, 'Network.enable');
+        netWatch = { tabId: tab.id, ids: new Map() };
+        await chrome.tabs.update(tab.id, { url: cmd.url });
+        await waitReady(tab.id, 'interactive', cmd.timeout || 15000);
+        await new Promise(r => setTimeout(r, cmd.settle || 1500));
+        const want = cmd.include || 'json';
+        const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
+        const chosen = [...netWatch.ids.entries()]
+          .filter(([, m]) => (want === 'all' ? true : m.mime.includes('json')))
+          .filter(([, m]) => (filter ? filter.test(m.url) : true))
+          .slice(0, cmd.maxBodies || 6);
+        const bodies = [];
+        for (const [requestId, meta] of chosen) {
+          const r = await chrome.debugger.sendCommand(target, 'Network.getResponseBody', { requestId })
+            .catch(() => undefined);
+          if (!r || !r.body) continue;
+          const text = r.base64Encoded ? atob(r.body) : r.body;
+          if (text.length > (cmd.limit || 400000)) { bodies.push({ ...meta, skipped: text.length }); continue; }
+          let parsed;
+          try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+          bodies.push({ ...meta, json: parsed, text: parsed === undefined ? text.slice(0, cmd.textLimit || 4000) : undefined });
+        }
+        lastUsed.set(tab.id, Date.now());
+        return { tabId: tab.id, caught: netWatch.ids.size, kept: bodies.length, bodies };
+      } finally {
+        netWatch = null;
+        await chrome.debugger.detach(target).catch(() => undefined);
+      }
+    }
+    case 'collect': {
+      // walk pages by clicking the "next" control until it disappears
+      const id = await tabFor(cmd.startUrl);
+      const rows = [];
+      let pages = 0;
+      for (let page = 1; page <= (cmd.maxPages || 5); page++) {
+        await waitReady(id, 'interactive', cmd.timeout || 15000);
+        if (cmd.container) {
+          const until = Date.now() + 8000;
+          while (Date.now() < until) {
+            const n = await run(id, (sel) => document.querySelectorAll(sel).length, [cmd.container]).catch(() => 0);
+            if (n) break;
+            await new Promise(r => setTimeout(r, 120));
+          }
+        }
+        const got = await run(id, (spec) => {
+          const nodes = [...document.querySelectorAll(spec.container)];
+          return nodes.slice(0, spec.perPage || 80).map((el) => {
+            const row = {};
+            for (const [key, sel] of Object.entries(spec.fields || {})) {
+              if (sel.startsWith('@')) { row[key] = (el.getAttribute(sel.slice(1)) || '').trim(); continue; }
+              const f = el.querySelector(sel);
+              row[key] = f ? (f.innerText || f.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            }
+            return row;
+          });
+        }, [cmd]).catch(() => []);
+        rows.push(...(got || []));
+        pages = page;
+        if (!cmd.nextSelector) break;
+        const moved = await run(id, (sel) => {
+          const next = document.querySelector(sel);
+          if (!next || next.disabled || next.getAttribute('aria-disabled') === 'true') return false;
+          next.click();
+          return true;
+        }, [cmd.nextSelector]).catch(() => false);
+        if (!moved) break;
+        await new Promise(r => setTimeout(r, cmd.delayMs || 900));
+      }
+      lastUsed.set(id, Date.now());
+      return { tabId: id, pages, count: rows.length, rows: rows.slice(0, cmd.limit || 300) };
+    }
+    case 'readMany': {
+      // several pages at once, each in its own inactive tab in Pi's window
+      const win = await ensureWindow();
+      const limit = cmd.limit || 20000;
+      const results = await Promise.all((cmd.urls || []).map(async (url) => {
+        try {
+          const tab = await chrome.tabs.create({ url, active: false, windowId: win });
+          opened.add(tab.id);
+          if (GROUPING) await groupIt(tab.id);
+          const state = await waitReady(tab.id, cmd.wait || 'interactive', cmd.timeout || 20000);
+          const text = await run(tab.id, () => document.body.innerText).catch(() => '');
+          lastUsed.set(tab.id, Date.now());
+          return { url, tabId: tab.id, state, chars: (text || '').length, text: (text || '').slice(0, limit) };
+        } catch (e) {
+          return { url, error: String(e && e.message || e) };
+        }
+      }));
+      return { results };
+    }
+    case 'navigate': {
+      // asking for a page we already have open costs nothing: do not reload it
+      const norm = (u) => { try { const p = new URL(u); return p.origin + p.pathname.replace(/\/$/, '') + p.search; } catch { return u; } };
+      if (cmd.reuse !== false && agentWindow !== undefined) {
+        const want = norm(cmd.url);
+        const same = (await chrome.tabs.query({ windowId: agentWindow }))
+          .find((t) => t.id && opened.has(t.id) && norm(t.url || '') === want);
+        if (same) { lastUsed.set(same.id, Date.now()); return { tabId: same.id, state: 'reused', title: same.title }; }
+      }
+      const id = await tabFor(cmd.url);
+      const origin = (() => { try { return new URL(cmd.url).origin; } catch { return ''; } })();
+      const want = cmd.wait || 'interactive';
+      const until = Date.now() + (cmd.timeout || 15000);
+      let state = 'timeout';
+      // readiness from the tab itself: no injected script, so about:blank or a blocked
+      // page cannot make this loop run out its full timeout
+      while (Date.now() < until) {
+        const t = await chrome.tabs.get(id).catch(() => undefined);
+        if (t && (t.url || '').startsWith(origin)) {
+          if (want === 'loading') { state = 'committed'; break; }
+          if (t.status === 'complete') { state = 'complete'; break; }
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // text is a bonus: count it once, never wait on it
+      const chars = await run(id, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
+      lastUsed.set(id, Date.now());
+      return { tabId: id, state, chars, title: (await chrome.tabs.get(id)).title };
+    }
+    case 'text': {
+      const id = cmd.tabId || (await lastUsedTab());
+      lastUsed.set(id, Date.now());
+      if (cmd.frames) {
+        const parts = await runFrames(id, () => ({ url: location.href, text: document.body ? document.body.innerText : '' }));
+        const merged = parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`);
+        return { tabId: id, frames: parts.length, text: merged.join('\n\n').slice(0, cmd.limit || 40000) };
+      }
+      const text = await run(id, () => document.body.innerText);
+      return { tabId: id, text: (text || '').slice(0, cmd.limit || 20000) };
+    }
+    case 'type': {
+      const id = cmd.tabId || (await lastUsedTab());
+      if (cmd.trusted !== false && (cmd.submit || cmd.trusted)) {
+        const rect = await run(id, (spec) => {
+          const el = document.querySelector(spec.selector);
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height };
+        }, [cmd]).catch(() => null);
+        if (!rect) { lastUsed.set(id, Date.now()); return { tabId: id, ok: false, why: 'no element for ' + cmd.selector }; }
+        // a scripted focus is not focus to a combobox: click it for real first
+        const clicked = await trustedClick(id, rect).catch((e) => ({ why: String(e.message || e) }));
+        await new Promise((r) => setTimeout(r, 120));
+        const out = await trustedKeys(id, cmd.text || '', !!cmd.submit).catch((e) => ({ trusted: false, why: String(e.message || e) }));
+        out.click = clicked;
+        lastUsed.set(id, Date.now());
+        return { tabId: id, ...out };
+      }
+      const out = await run(id, (spec) => {
+        const el = document.querySelector(spec.selector);
+        if (!el) return { ok: false, why: 'no element for ' + spec.selector };
+        el.focus();
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        const text = spec.text == null ? '' : String(spec.text);
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        if (spec.submit) {
+          const form = el.form;
+          if (form) { if (form.requestSubmit) form.requestSubmit(); else form.submit(); return { ok: true, submitted: true }; }
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+          return { ok: true, submitted: 'enter' };
+        }
+        return { ok: true, value: el.value.slice(0, 80) };
+      }, [cmd]).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...out };
+    }
+    case 'press': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const key = cmd.key || 'Enter';
+      if (cmd.trusted !== false) {
+        const mods = (cmd.modifiers || []).reduce((a, m) => a | ({ alt: 1, ctrl: 2, meta: 4, shift: 8 }[m] || 0), 0);
+        const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: cmd.code || 0,
+                       nativeVirtualKeyCode: cmd.code || 0, modifiers: mods };
+        await withDebugger(id, async (target) => {
+          await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: cmd.text });
+          if (cmd.text) await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text });
+          await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+        }).catch(() => undefined);
+        lastUsed.set(id, Date.now());
+        return { tabId: id, trusted: true, key, modifiers: mods };
+      }
+      const out = await run(id, (spec) => {
+        const el = document.activeElement || document.body;
+        for (const type of ['keydown', 'keypress', 'keyup']) {
+          el.dispatchEvent(new KeyboardEvent(type, { key: spec.key, keyCode: spec.code || 13, bubbles: true, cancelable: true }));
+        }
+        return { ok: true, active: (el.tagName || '').toLowerCase() };
+      }, [{ key, code: cmd.code }]).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...out };
+    }
+    case 'upload': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const files = cmd.files || (cmd.file ? [cmd.file] : []);
+      if (!files.length) return { tabId: id, ok: false, why: 'no files given' };
+      const res = await withDebugger(id, async (target) => {
+        const { root } = await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: 0 });
+        const { nodeId } = await chrome.debugger.sendCommand(target, 'DOM.querySelector', { nodeId: root.nodeId, selector: cmd.selector });
+        if (!nodeId) return { ok: false, why: 'no element for ' + cmd.selector };
+        await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', { nodeId, files });
+        return { ok: true, files: files.length };
+      }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...res };
+    }
+    case 'download': {
+      // chrome.downloads does the work and tells us when it finished, which the DOM never does
+      const id = await chrome.downloads.download({ url: cmd.url, filename: cmd.filename || undefined, conflictAction: 'uniquify' });
+      const until = Date.now() + (cmd.timeout || 60000);
+      let item = null;
+      while (Date.now() < until) {
+        [item] = await chrome.downloads.search({ id });
+        if (item && (item.state === 'complete' || item.state === 'interrupted')) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return {
+        id,
+        state: item ? item.state : 'still running',
+        filename: item ? item.filename : '',
+        bytes: item ? (item.fileSize || item.bytesReceived || 0) : 0,
+        error: item && item.error ? item.error : undefined,
+      };
+    }
+    case 'scroll': {
+      const id = cmd.tabId || (await lastUsedTab());
+      // modern pages scroll a container, not the document: measure and move the tallest one
+      const out = await run(id, (spec) => {
+        const doc = document.scrollingElement || document.documentElement;
+        const all = [...document.querySelectorAll('div, main, section')]
+          .map((el) => ({ el, h: el.scrollHeight - el.clientHeight }))
+          .filter((x) => x.h > 200)
+          .sort((a, b) => b.h - a.h);
+        const target = all.length ? all[0].el : doc;
+        const before = { docH: doc.scrollHeight, viewport: window.innerHeight, scroller: all.length ? 'container' : 'document',
+                         y: Math.round(all.length ? target.scrollTop : window.scrollY), room: all.length ? all[0].h : doc.scrollHeight - window.innerHeight };
+        const step = spec.to === 'top' ? -1e9 : (spec.to === 'by' ? (spec.amount || 800) : 1e9);
+        if (all.length) target.scrollTop = spec.to === 'top' ? 0 : target.scrollTop + step;
+        else window.scrollBy(0, step);
+        return before;
+      }, [cmd]).catch(() => null);
+      await new Promise((r) => setTimeout(r, cmd.settle || 900));
+      const after = await run(id, () => {
+        const doc = document.scrollingElement || document.documentElement;
+        const all = [...document.querySelectorAll('div, main, section')]
+          .map((el) => ({ el, h: el.scrollHeight - el.clientHeight })).filter((x) => x.h > 200)
+          .sort((a, b) => b.h - a.h);
+        const target = all.length ? all[0].el : doc;
+        return { docH: doc.scrollHeight, viewport: window.innerHeight, y: Math.round(all.length ? target.scrollTop : window.scrollY) };
+      }).catch(() => ({}));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, before: out, after, grew: (after.docH || 0) - (out?.docH || 0) };
+    }
+    case 'media': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const out = await run(id, () => {
+        const vids = [...document.querySelectorAll('video')];
+        return vids.map((v) => ({
+          paused: v.paused, muted: v.muted, volume: Math.round(v.volume * 100),
+          time: Math.round(v.currentTime * 10) / 10,
+          duration: Math.round(v.duration * 10) / 10,
+          ready: v.readyState,
+        }));
+      }).catch(() => []);
+      lastUsed.set(id, Date.now());
+      return { tabId: id, count: (out || []).length, videos: out || [], title: (await chrome.tabs.get(id)).title };
+    }
+    case 'signedIn': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const out = await run(id, () => {
+        const text = (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase();
+        const url = location.href.toLowerCase();
+        const wall = /\/(login|signin|sign-in|auth|checkpoint)(\?|$|\/)/.test(url)
+          || /sign in to (continue|your account)|log in to continue|enter your password|join now to see/.test(text)
+          || document.querySelectorAll('input[type="password"]').length > 0;
+        return { wall, url: location.href.slice(0, 120), chars: text.length };
+      }, []).catch((e) => ({ wall: null, why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...out };
+    }
+    case 'click': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const hit = await run(id, (sel) => {
+        const els = [...document.querySelectorAll(sel)];
+        if (els.length !== 1) return { matched: els.length };
+        els[0].click();
+        return { matched: 1 };
+      }, [cmd.selector]);
+      lastUsed.set(id, Date.now());
+      return hit;
+    }
+    case 'screenshot': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const tab = await chrome.tabs.get(id);
+      if (cmd.fullPage) {
+        if (!tab.active) { await chrome.tabs.update(id, { active: true }); await new Promise(r => setTimeout(r, 250)); }
+        const target = { tabId: id };
+        await chrome.debugger.attach(target, '1.3');
+        try {
+          const m = await chrome.debugger.sendCommand(target, 'Page.getLayoutMetrics');
+          const size = m.cssContentSize || m.contentSize;
+          const height = Math.min(Math.ceil(size.height), cmd.maxHeight || 12000);
+          const shot = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', {
+            format: 'jpeg', quality: 70, captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width: Math.ceil(size.width), height, scale: cmd.scale || 0.45 },
+          });
+          return { dataUrl: 'data:image/jpeg;base64,' + shot.data, fullPage: true };
+        } finally { await chrome.debugger.detach(target).catch(() => undefined); }
+      }
+      if (!tab.active) await chrome.tabs.update(id, { active: true });
+      lastUsed.set(id, Date.now());
+      // an unfocused window sometimes refuses readback, so try it a few times, then use the debugger
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 80 });
+          if (dataUrl) return { dataUrl };
+        } catch { await new Promise(r => setTimeout(r, 120 * (attempt + 1))); }
+      }
+      const target = { tabId: id };
+      await chrome.debugger.attach(target, '1.3');
+      try {
+        const shot = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+        return { dataUrl: 'data:image/jpeg;base64,' + shot.data };
+      } finally {
+        await chrome.debugger.detach(target).catch(() => undefined);
+      }
+    }
+    case 'tabs': {
+      const tabs = await chrome.tabs.query(agentWindow ? { windowId: agentWindow } : {});
+      return { tabs: tabs.filter(t => t.id && opened.has(t.id)).map(t => ({ id: t.id, url: t.url, title: t.title, active: t.active })) };
+    }
+    case 'close': {
+      if (cmd.tabId) {
+        // a group that dies with its window can be saved by Chrome into the bookmarks bar,
+        // so ungroup first, then close, then drop the window if it is now empty
+        await chrome.tabs.ungroup([cmd.tabId]).catch(() => undefined);
+        await chrome.tabs.remove(cmd.tabId).catch(() => undefined);
+        opened.delete(cmd.tabId);
+        if (agentWindow !== undefined && opened.size === 0) {
+          const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
+          if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; }
+        }
+      }
+      return { closed: cmd.tabId };
+    }
+    case 'closeAll': {
+      const ids = [...opened];
+      // a group that dies with its window can be saved by Chrome into the bookmarks bar
+      const grouped = ids.filter(Boolean);
+      if (grouped.length) { await chrome.tabs.ungroup(grouped).catch(() => undefined); await new Promise((r) => setTimeout(r, 150)); }
+      // open a blank tab FIRST: the window must never be empty, because a window that closes
+      // is what makes Chrome save a group into the bookmarks bar
+      let kept = null;
+      if (agentWindow !== undefined) {
+        // reuse a blank tab left by an earlier close instead of adding another every time
+        const existing = (await chrome.tabs.query({ windowId: agentWindow }).catch(() => []))
+          .find((t) => t.id && !opened.has(t.id) && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
+        kept = existing || await chrome.tabs.create({ url: 'about:blank', active: false, windowId: agentWindow }).catch(() => null);
+      }
+      for (const id of ids) await chrome.tabs.remove(id).catch(() => undefined);
+      opened.clear();
+      return { closed: ids.length, windowKept: agentWindow, blankTab: kept ? kept.id : null };
+    }
+    default:
+      return { error: 'unknown command: ' + cmd.type };
+  }
+}
+
+async function lastUsedTab() {
+  let best, when = 0;
+  for (const [id, t] of lastUsed) if (t >= when && opened.has(id)) { best = id; when = t; }
+  return best || (await ensureWindow(), (await chrome.tabs.query({ windowId: agentWindow }))[0]?.id);
+}
+
+chrome.runtime.onStartup.addListener(() => { adoptOrCreate().then(async (id) => sweep(id)).catch(() => undefined); });
+chrome.runtime.onInstalled.addListener(() => { adoptOrCreate().then(async (id) => sweep(id)).catch(() => undefined); });
+
+async function loadToken() {
+  const { piToken } = await chrome.storage.local.get('piToken').catch(() => ({}));
+  TOKEN = piToken || null;
+  return TOKEN;
+}
+
+function connect() {
+  if (!TOKEN) {
+    chrome.action?.setBadgeText?.({ text: '!' }).catch?.(() => undefined);
+    setTimeout(() => loadToken().then((t) => { if (t) connect(); }), 2000);
+    return;
+  }
+  try {
+    socket = new WebSocket('ws://127.0.0.1:' + PORT, ['pi-bridge.' + TOKEN]);
+  } catch { setTimeout(connect, 400); return; }
+  socket.onopen = () => {
+    log('connected to Pi');
+    socket.send(JSON.stringify({ hello: 'pi-bridge', version: '0.1.0' }));
+    try { socket.send(JSON.stringify({ id: 0, command: { type: 'ping' } })); } catch {}
+  };
+  socket.onmessage = async (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg.id || !msg.command) return;
+    let reply;
+    try { reply = { id: msg.id, ok: true, result: await handle(msg.command) }; }
+    catch (e) { reply = { id: msg.id, ok: false, error: String(e && e.message || e) }; }
+    socket.send(JSON.stringify(reply));
+  };
+  socket.onclose = () => { socket = undefined; setTimeout(connect, 400); };
+  socket.onerror = () => { try { socket.close(); } catch {} };
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.piToken) {
+    TOKEN = changes.piToken.newValue || null;
+    if (TOKEN) { try { socket && socket.close(); } catch {} connect(); }
+  }
+});
+chrome.runtime.onStartup.addListener(() => loadToken().then(connect));
+chrome.runtime.onInstalled.addListener(() => loadToken().then(connect));
+loadToken().then(connect);
+chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });   // 30 s is Chrome's floor
+chrome.alarms.onAlarm.addListener(() => { if (!socket || socket.readyState > 1) connect(); });
