@@ -669,6 +669,11 @@ async function handle(cmd) {
             const controls = match.filter((el) => /^(BUTTON|A|INPUT|LABEL|LI|TD)$/.test(el.tagName));
             if (controls.length) match = [controls[0]];
           }
+          if (match.length !== 1) {
+            // labels often append a description; a unique prefix is the same control
+            const prefixed = all.filter((el) => label(el).startsWith(want));
+            if (prefixed.length === 1) match = prefixed;
+          }
           if (match.length !== 1) return { matched: match.length };
           const el = match[0];
           const forId = el.getAttribute && el.getAttribute('for');
