@@ -86,7 +86,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
 | `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Roughly four times faster than asking one at a time for a handfu |
 | `pi_text` | Read the visible text of the last page Pi opened. |
-| `pi_click` | Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches. |
+| `pi_click` | Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches. Selector clicks go through the debugger as real mouse events, because a scripted `element.click()` is untrusted and rich widgets such as LinkedIn's message list ignore it. |
 | `pi_screenshot` | Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length. |
 | `pi_tabs` | List the tabs Pi opened. Never includes the owner's tabs. |
 | `pi_close` | Close one tab Pi opened. |
@@ -176,3 +176,9 @@ node ~/dotfiles/tools/pi-bridge/docs.mjs
 ```
 
 It reads `server.mjs` and rewrites everything between the markers in this file, so the count and the names cannot drift from the code. Run it after adding or renaming a tool.
+
+## Selection in generated lists (2026-12-08)
+
+Rows rendered by a framework often cannot be targeted by `nth-of-type`: LinkedIn's recipient suggestions and conversation rows are not siblings, so `:nth-of-type(2)` matches nothing while the elements still exist. Select them by the id the framework assigned (`#ember340`) or by a unique ancestor, and confirm the result by reading the pane afterwards rather than trusting the click's return value.
+
+A selector click reports `trusted: true` with the coordinates it used. `text=Label` clicks still take the synthetic path, so a label match on a framework-rendered control may report success without effect.

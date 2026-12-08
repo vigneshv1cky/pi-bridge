@@ -684,14 +684,25 @@ async function handle(cmd) {
         lastUsed.set(id, Date.now());
         return { tabId: id, ...hit };
       }
-      const hit = await run(id, (sel) => {
+      // Trusted first: debugger mouse events, which frameworks like Ember honour.
+      // A scripted el.click() has isTrusted false and no pointerdown, so rich lists ignore it.
+      const found = await run(id, (sel) => {
         const els = [...document.querySelectorAll(sel)];
         if (els.length !== 1) return { matched: els.length };
-        els[0].click();
-        return { matched: 1 };
+        const el = els[0];
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height) return { matched: 1, box: null };
+        return { matched: 1, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
       }, [cmd.selector]);
       lastUsed.set(id, Date.now());
-      return hit;
+      if (found.matched !== 1) return found;
+      if (found.box) {
+        const hit = await trustedClick(id, found.box).catch((e) => ({ why: String(e.message || e) }));
+        return { tabId: id, matched: 1, trusted: true, ...hit };
+      }
+      const hit = await run(id, (sel) => { document.querySelector(sel).click(); return { matched: 1 }; }, [cmd.selector]);
+      return { tabId: id, matched: 1, trusted: false, ...hit };
     }
     case 'screenshot': {
       const id = cmd.tabId || (await lastUsedTab());
