@@ -729,7 +729,17 @@ async function handle(cmd) {
       }
       for (const id of ids) await chrome.tabs.remove(id).catch(() => undefined);
       opened.clear();
-      return { closed: ids.length, windowKept: agentWindow, blankTab: kept ? kept.id : null };
+      // the group is gone by now, so removing the window cannot make Chrome save one; this is
+      // the whole point of the ordering above
+      let windowClosed = false;
+      if (agentWindow !== undefined) {
+        const groupsLeft = (await chrome.tabGroups.query({ windowId: agentWindow }).catch(() => [])).length;
+        if (!groupsLeft) {
+          await chrome.windows.remove(agentWindow).catch(() => undefined);
+          agentWindow = undefined; windowClosed = true;
+        }
+      }
+      return { closed: ids.length, windowClosed, windowKept: windowClosed ? null : agentWindow };
     }
     default:
       return { error: 'unknown command: ' + cmd.type };
