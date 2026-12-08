@@ -678,11 +678,26 @@ async function handle(cmd) {
           const el = match[0];
           const forId = el.getAttribute && el.getAttribute('for');
           const input = forId ? document.getElementById(forId) : el.querySelector('input[type=radio], input[type=checkbox]');
-          (input || el).click();
-          return { matched: 1, clicked: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
+          const target = input || el;
+          target.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = target.getBoundingClientRect();
+          const box = r.width && r.height ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+          return { matched: 1, box, label: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
         }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
-        return { tabId: id, ...hit };
+        if (hit.matched !== 1) return { tabId: id, ...hit };
+        if (hit.box) {
+          // same trusted path as selector clicks: a label match on a framework control
+          // reported success while doing nothing under element.click()
+          const done = await trustedClick(id, hit.box).catch((e) => ({ why: String(e.message || e) }));
+          return { tabId: id, matched: 1, clicked: hit.label, trusted: true, ...done };
+        }
+        const fallback = await run(id, (sel) => {
+          const el = [...document.querySelectorAll(sel)][0];
+          if (el) el.click();
+          return { matched: el ? 1 : 0 };
+        }, [cmd.selector]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
+        return { tabId: id, clicked: hit.label, trusted: false, ...fallback };
       }
       // Trusted first: debugger mouse events, which frameworks like Ember honour.
       // A scripted el.click() has isTrusted false and no pointerdown, so rich lists ignore it.

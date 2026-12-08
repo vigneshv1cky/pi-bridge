@@ -181,4 +181,6 @@ It reads `server.mjs` and rewrites everything between the markers in this file, 
 
 Rows rendered by a framework often cannot be targeted by `nth-of-type`: LinkedIn's recipient suggestions and conversation rows are not siblings, so `:nth-of-type(2)` matches nothing while the elements still exist. Select them by the id the framework assigned (`#ember340`) or by a unique ancestor, and confirm the result by reading the pane afterwards rather than trusting the click's return value.
 
-A selector click reports `trusted: true` with the coordinates it used. `text=Label` clicks still take the synthetic path, so a label match on a framework-rendered control may report success without effect.
+Both `selector` and `text=Label` clicks now go through the debugger and report `trusted: true` with the coordinates used (2026-12-08, second patch).
+
+Label matching is still the weaker path: it picks a node by its visible text, and on a framework page two elements can carry the same label, in which case the click lands on whichever was chosen rather than on the control. Prefer a selector and an id when the page offers one.
