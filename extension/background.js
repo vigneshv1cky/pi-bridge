@@ -654,14 +654,21 @@ async function handle(cmd) {
       if ((cmd.selector || '').startsWith('text=')) {
         const want = cmd.selector.slice(5).trim();
         const hit = await run(id, (spec) => {
-          const all = [...document.querySelectorAll('button, a, [role=button], input[type=submit], input[type=button]')];
-          const match = all.filter((el) => {
-            const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-            return label.toLowerCase() === spec.want.toLowerCase();
-          });
+          const label = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '')
+            .replace(/\s+/g, ' ').trim().toLowerCase();
+          const all = [...document.querySelectorAll('button, a, [role=button], label, li, td, span, div, input[type=submit], input[type=button]')];
+          let match = all.filter((el) => label(el) === spec.want);
+          if (match.length > 1) {
+            // the deepest match is the control; ancestors carry the same text
+            const shortest = Math.min(...match.map((el) => (el.textContent || '').trim().length));
+            match = match.filter((el) => (el.textContent || '').trim().length === shortest);
+          }
           if (match.length !== 1) return { matched: match.length };
-          match[0].click();
-          return { matched: 1, clicked: (match[0].innerText || '').slice(0, 40) };
+          const el = match[0];
+          const forId = el.getAttribute && el.getAttribute('for');
+          const input = forId ? document.getElementById(forId) : el.querySelector('input[type=radio], input[type=checkbox]');
+          (input || el).click();
+          return { matched: 1, clicked: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
         }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
         return { tabId: id, ...hit };
