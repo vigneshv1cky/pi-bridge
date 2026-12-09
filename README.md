@@ -155,6 +155,20 @@ Downloads a page starts are attributed by tab id, then by the referring page, th
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
 
+## What the second review pass found in the first
+
+Two of these were critical and both were mine, written an hour earlier.
+
+| Severity | What was wrong | Fix |
+|---|---|---|
+| critical | `pi_pointer {action: "drop", files: [...]}` handed any path to the page — the upload screen was never consulted | a drop and a drag with files pass the same root and credential checks, and need confirm |
+| critical | the idempotency journal recorded only successes, and every failure invites exactly the retry it was meant to stop | failures are journalled too |
+| critical | a closed socket abandoned **every** command, including ones a live connection was about to answer | only the commands that socket carried are abandoned |
+| high | the bodies map was dereferenced after a restored watcher had none, so the listener threw on every request | the restored record carries one, and the read is guarded |
+| high | an armed file chooser had no tab, no expiry and no outcome: it stayed live and could fill a dialog the owner opened himself | it belongs to one tab, expires in a minute, disarms itself, and `pi_upload {status: true}` reports what it did |
+| medium | readiness stopped checking the address, so a tab could report complete for the page it was leaving | the address must match before complete counts |
+| medium | pagination released when the first row's text changed, which a spinner does | the signature is the row count and the first row's text |
+
 ## Retries, choosers, bodies and real drags
 
 | Addition | What it changes | Verified |

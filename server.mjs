@@ -81,14 +81,16 @@ wss.on('connection', (ws) => {
     if (msg.hello) return;
     if (msg.event === 'frame') { keepFrame(msg); return; }
     const pending = waiting.get(msg.id);
-    if (pending) { waiting.delete(msg.id); pending(msg); }
+    if (pending) { waiting.delete(msg.id); pending.resolve(msg); }
   });
   ws.on('close', () => {
     if (extension === ws) extension = undefined;
-    // a closed socket leaves nobody to answer, so say so now rather than after the deadline
-    for (const [id, resolve] of waiting) {
+    // a closed socket leaves nobody to answer, so say so now — but only for the commands
+    // that socket was carrying: a stale connection closing must not cancel live ones
+    for (const [id, entry] of waiting) {
+      if (entry.socket !== ws) continue;
       waiting.delete(id);
-      resolve({ ok: false, error: 'the extension disconnected before answering' });
+      entry.resolve({ ok: false, error: 'the extension disconnected before answering' });
     }
   });
 });
@@ -116,7 +118,7 @@ function send(command, deadline) {
   }
   const id = nextId++;
   return new Promise((resolve) => {
-    waiting.set(id, resolve);
+    waiting.set(id, { resolve, socket: extension });
     extension.send(JSON.stringify({ id, command }));
     setTimeout(() => { if (waiting.delete(id)) resolve({ ok: false, error: 'timeout waiting for the extension' }); }, deadline || 45000);
   });
@@ -153,6 +155,7 @@ const TOOLS = [
   { name: 'pi_upload', description: 'Set files on a file input by path. Only the browser can do this; a script cannot. Refused without confirm, because a file leaves the machine.',
     inputSchema: { type: 'object', properties: {
       arm: { type: 'boolean', description: 'wait for the next file dialog to open, then fill it: for inputs created on click or inside a frame' },
+      status: { type: 'boolean', description: 'report what an armed chooser did, since its reply arrives long after the arm' },
       selector: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
       file: { type: 'string' }, tabId: { type: 'number' },
       confirm: { type: 'boolean', description: 'required to submit a form, upload a file or write a download; without it the call is refused rather than performed' } }, required: ['selector'] } },
@@ -598,6 +601,13 @@ async function callTool(name, args = {}) {
     const data = fs.readFileSync(path.join(dir, chosen)).toString('base64');
     return { content: [{ type: 'image', data, mimeType: 'image/jpeg' }] };
   }
+  if (name === 'pi_pointer' && (args.action === 'drop' || args.action === 'drag') && Array.isArray(args.files) && args.files.length) {
+    const why = uploadRefusal(args.files);
+    if (why) return { content: [{ type: 'text', text: JSON.stringify({ ...why, how: 'a drop hands these files to the page' }) }], isError: true };
+    if (args.confirm !== true) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'upload', files: args.files, why: 'a drop hands files to the page', fix: 'call again with confirm: true' }) }], isError: true };
+    }
+  }
   if (name === 'pi_upload') {
     const files = args.files || (args.file ? [args.file] : []);
     const why = files.length ? uploadRefusal(files) : null;
@@ -633,7 +643,12 @@ async function callTool(name, args = {}) {
   if (name === 'pi_saved_groups' && reply.ok && reply.result) {
     for (const g of reply.result.found || []) seenGroupIds.add(g.id);
   }
-  if (!reply.ok) return { content: [{ type: 'text', text: reply.error || 'failed' }], isError: true };
+  if (!reply.ok) {
+    // a failure still happened: journalling it is what stops a retry performing it twice
+    const failed = { content: [{ type: 'text', text: reply.error || 'failed' }], isError: true };
+    if (key) journalPut(key, failed);
+    return failed;
+  }
   const result = reply.result || {};
   // anything that carries page traffic is redacted before it reaches the transcript
   if (['pi_network', 'pi_har', 'pi_console'].includes(name)) {
@@ -758,7 +773,7 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
   door.on('error', (e) => {
     // another instance already serves the door; this one stays a stdio front, which is
     // exactly what the proxy branch above was written for
-    process.stderr.write(`pi-bridge door not bound (${e.code}); serving stdio only\n`);
+    process.stderr.write(`pi-bridge door not bound (${e.code}): stdio, and proxying to a running instance only if it owns the socket\n`);
   });
   door.listen(HTTP_PORT, '127.0.0.1', () => process.stderr.write(`pi-bridge http door on 127.0.0.1:${HTTP_PORT}\n`));
 }
