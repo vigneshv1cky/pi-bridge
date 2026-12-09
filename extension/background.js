@@ -601,8 +601,11 @@ async function trustedClick(tabId, rect) {
     const x = Math.round(rect.x + rect.width / 2);
     const y = Math.round(rect.y + rect.height / 2);
     const base = { x, y, button: 'left', clickCount: 1 };
-    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
-    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
+    // the button state matters: without it Chrome dispatches the events but a form control
+    // does not treat the pair as a click, which is why a submit went nowhere
+    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 });
+    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
     return { clicked: { x, y } };
   });
 }

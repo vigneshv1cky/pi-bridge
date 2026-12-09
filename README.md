@@ -112,6 +112,8 @@ A page can say anything, including things shaped like instructions to an agent. 
 
 The scan catches the lazy majority and misses the careful minority. The fence and the separation of hidden nodes are what hold, because they depend on recognising nothing.
 
+**Decision, 2026-12-09: no human gate.** A gate was built and then removed at the owner's request. For a few hours the four irreversible classes needed an arm created by a click in the toolbar popup, which the bridge could not forge; it worked, and it was reverted because it stands in the way of unattended work. The accepted risk is stated once: **a page that talks the agent into a submit, an upload or a download is one confirmation away from happening.** The fences and warnings below are advisory, not a boundary.
+
 Actions with consequences are refused unless the call carries `confirm: true`:
 
 | Action | Without confirmation |
