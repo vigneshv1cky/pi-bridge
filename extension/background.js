@@ -18,6 +18,9 @@ async function loadOpened() {
 }
 
 function saveOpened() {
+  // never write before the mirror has been read, or a fresh worker's empty set would
+  // overwrite the record of tabs it did not know about yet
+  if (!openedLoaded) return;
   chrome.storage.session.set({ [OPENED_STORE]: [...opened] }).catch(() => undefined);
 }
 
