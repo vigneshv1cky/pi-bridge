@@ -41,7 +41,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**53 tools.**
+**54 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -81,6 +81,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_history` | Step back or forward through the tab's own history. Unlike a navigation this keeps the page state a filled form holds, because nothing is reloaded. |
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
+| `pi_arm_status` | What the owner has allowed, for how long and on which tab. Four classes — submit, upload, download, eval in the page — are refused without an arm, and |
 | `pi_eval` | Run one expression in the page and return its value. The isolated world is the default: a separate JavaScript world over the same DOM, so it can measu |
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
 | `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
@@ -111,6 +112,18 @@ A page can say anything, including things shaped like instructions to an agent. 
 | Instructions aimed at an agent are flagged | visible text and rows are scanned for the shapes an injection takes; matches come back in `warnings` with an excerpt |
 
 The scan catches the lazy majority and misses the careful minority. The fence and the separation of hidden nodes are what hold, because they depend on recognising nothing.
+
+Actions with consequences need more than the agent's word. A confirmation is a flag the model sets for itself, so the four irreversible classes — **submit, upload, download and running JavaScript in the page's own world** — are refused unless an **arm** exists, and an arm can only be created by a click in the toolbar popup. The popup refuses to arm when it is opened in a tab rather than as the toolbar popup, so the bridge cannot create one: nothing in the protocol reaches it.
+
+```
+popup: [x] submit  [x] upload  [ ] download  [ ] eval in page    2 min   [Arm]
+```
+
+An arm names the classes, a tab (or any tab) and an expiry, and it is read from session storage by the worker on every consequential call. Until the owner arms, the refusal says exactly which box to tick and why:
+
+> this action can cost something, and a confirmation from the agent is not a decision by the owner
+
+`pi_arm_status` reports what is currently allowed, for how long and on which tab. With an arm in place the usual `confirm: true` is still required, so both a human decision and the agent's intent are needed.
 
 Actions with consequences are refused unless the call carries `confirm: true`:
 
@@ -218,7 +231,7 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 40 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/guards.mjs` — 41 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
 ## Security
@@ -250,6 +263,7 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 | Any page behind a sign-in | everything, in the owner's Chrome | `pi_handoff` needs a person for the password, the code or the captcha |
 
 - One recording at a time, one watcher at a time — they are single values in the extension, so a second request is refused rather than keyed by tab.
+- Arming costs a click per class per tab per window of minutes; the alternative is an agent that can be talked into submitting a form by the page it is reading.
 - The body mirror keeps fifty entries; a very long session still loses the oldest.
 - A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
 - A tab that refuses to close has no assertion: making one refuse on demand needs a browser that behaves differently from this one.

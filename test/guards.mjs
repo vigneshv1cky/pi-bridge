@@ -90,6 +90,8 @@ check('click by selector: submit refused', r.isError && r.raw.refused === 'submi
 
 r = await call('pi_click', { selector: 'text=Submit order' });
 check('click by label: submit refused', r.isError && r.raw.refused === 'submit', r.text);
+const armsNow = await call('pi_arm_status', {});
+check('the arm list is reported', Array.isArray(armsNow.raw.arms), armsNow.text);
 
 r = await call('pi_pointer', { action: 'click', x: 100, y: 120 });
 const box = await call('pi_find', { role: 'button', name: 'Submit order' });

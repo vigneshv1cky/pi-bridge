@@ -12,12 +12,29 @@
   .ok { color: #2e7d32 } .bad { color: #c62828 }
 </style></head>
 <body>
-  <h1>Pi Bridge token</h1>
+  <h1>Pi Bridge</h1>
+  <section id="arms" style="margin-bottom:14px">
+    <div style="font-weight:600;margin-bottom:6px">Allow the bridge, briefly</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px">
+      <label><input type="checkbox" name="arm" value="submit" style="width:auto"> submit</label>
+      <label><input type="checkbox" name="arm" value="upload" style="width:auto"> upload</label>
+      <label><input type="checkbox" name="arm" value="download" style="width:auto"> download</label>
+      <label><input type="checkbox" name="arm" value="eval" style="width:auto"> eval in page</label>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:6px;font-size:12px">
+      <select id="armMinutes" style="width:auto"><option value="2">2 min</option><option value="5" selected>5 min</option><option value="15">15 min</option></select>
+      <label style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="armAnyTab" style="width:auto"> any tab</label>
+      <button id="armNow" style="margin:0;width:auto;padding:4px 10px">Arm</button>
+    </div>
+    <p id="armState" style="margin-top:6px"></p>
+  </section>
+  <h1>Token</h1>
   <p>Run <code>cat ~/.pi-bridge/token</code> and paste it here. The server prints the path when it starts.</p>
   <input id="token" placeholder="paste the token" spellcheck="false" autocomplete="off">
   <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="remember" style="width:auto"> keep it on this Mac between restarts</label>
   <button id="save">Save</button>
   <button id="forget" style="background:#888">Forget</button>
   <p id="state"></p>
+  <script src="arm.js"></script>
   <script src="popup.js"></script>
 </body></html>

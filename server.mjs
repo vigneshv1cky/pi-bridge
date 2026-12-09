@@ -289,6 +289,8 @@ const TOOLS = [
       action: { type: 'string', enum: ['click', 'type'] }, text: { type: 'string' },
       confirm: { type: 'boolean', description: 'required to type into a control, since typing can submit it' },
       tabId: { type: 'number' } }, required: ['role', 'name'] } },
+  { name: 'pi_arm_status', description: 'What the owner has allowed, for how long and on which tab. Four classes — submit, upload, download, eval in the page — are refused without an arm, and arms can only be created in the toolbar popup, which the bridge cannot open. Use this to tell the owner exactly which box to tick.',
+    inputSchema: { type: 'object', properties: {} } },
   { name: 'pi_eval', description: 'Run one expression in the page and return its value. The isolated world is the default: a separate JavaScript world over the same DOM, so it can measure and verify without touching the page\'s globals, its functions or its storage. The main world runs with the page\'s own authority — cookies, fetch with credentials, storage — and needs confirm. Exceptions come back as errors, and the evaluation is bounded by a timeout.',
     inputSchema: { type: 'object', properties: {
       code: { type: 'string', description: 'one expression, for example "document.title" or "JSON.stringify(performance.timing)"' },
@@ -354,7 +356,7 @@ const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
   pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
-  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_handoff: 'handoff', pi_history: 'history', pi_eval: 'eval', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
+  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_handoff: 'handoff', pi_history: 'history', pi_eval: 'eval', pi_arm_status: 'armStatus', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
   pi_audit: 'audit', pi_har: 'har',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
