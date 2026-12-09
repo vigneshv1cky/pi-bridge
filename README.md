@@ -41,7 +41,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**54 tools.**
+**55 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -82,6 +82,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
 | `pi_eval` | Run one expression in the page and return its value. The isolated world is the default: a separate JavaScript world over the same DOM, so it can measu |
+| `pi_dialogs` | What the pages Pi drove tried to ask, and what the bridge answered: a beforeunload is accepted so a navigation is not stopped by a "leave site?" promp |
 | `pi_read_selection` | Read the text an app can copy, for the ones that paint their content and expose nothing to extraction: select in the app, run its own Copy, and return |
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
 | `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
@@ -281,6 +282,7 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 |---|---|
 | Groups are closed in order | Chrome saves a group whose window closes as a chip in the bookmarks bar. `pi_close_all` ungroups first and waits, then keeps or opens a blank tab so the window is never empty, then closes Pi's tabs, and removes the window only when no group remains |
 | The attachment is shared | Chrome throttles a detach followed by an attach to about five seconds, so one attachment per tab is kept for its life and owners release it one at a time |
+| Dialogs are answered, never shown | a `beforeunload` on a tab the bridge drove is accepted at the protocol level, so navigating away does not raise "leave site?" over the owner's work; an alert, confirm or prompt is dismissed and recorded, and `pi_dialogs` lists them. A reload also blanks Pi's tabs first, because a page holding a `beforeunload` while the worker restarts is what made Chrome ask |
 | The extension reloads only on changes made while the server runs | the watcher is a filesystem event listener on `extension/`, so an edit made before the server started raises no event — `touch extension/background.js` raises one now |
 | Every reply is `ok` at the envelope | the extension answers `ok: true` for any command it processed; the outcome is inside, and the server reads the inside |
 

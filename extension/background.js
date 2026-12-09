@@ -340,6 +340,23 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   chrome.debugger.sendCommand(source, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
 });
 
+// ---- dialogs: answer them at the protocol level -------------------------------
+// Navigating away from or closing a page that registers beforeunload raises Chrome's
+// "leave site?" prompt in front of the owner. The bridge answers it on the tab it drove:
+// a beforeunload is accepted (leave, which is what the caller asked for), and an alert,
+// confirm or prompt is dismissed and recorded.
+const dialogLog = [];
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (method !== 'Page.javascriptDialogOpening') return;
+  if (!opened.has(source.tabId)) return;
+  const kind = params.type || 'alert';
+  const accept = kind === 'beforeunload';
+  dialogLog.push({ tabId: source.tabId, kind, message: String(params.message || '').slice(0, 160), at: Date.now(), accepted: accept });
+  if (dialogLog.length > 20) dialogLog.shift();
+  cdp({ tabId: source.tabId }, 'Page.handleJavaScriptDialog', { accept }).catch(() => undefined);
+});
+
 // ---- interception: fail, slow or redirect a request the page makes -----------
 let interceptRules = [];          // { pattern: RegExp, action, to, delayMs, tabId }
 
@@ -574,6 +591,7 @@ async function withDebugger(tabId, fn, opts = {}) {
     try { await chrome.debugger.attach(target, '1.3'); }
     catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
     attachedTabs.add(tabId);
+    await cdp(target, 'Page.enable').catch(() => undefined);
     await cdp(target, 'Page.bringToFront').catch(() => undefined);
     await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
   }
@@ -636,10 +654,27 @@ async function handle(cmd) {
   lastActionAt = Date.now();
   await loadOpened();
   switch (cmd.type) {
-    case 'reload':
+    case 'blank': {
+      // Clear any beforeunload a page is holding, so a later close asks nobody anything
+      const blanks = [];
+      for (const id of [...opened]) {
+        const ok = await chrome.tabs.update(id, { url: 'about:blank' }).then(() => true).catch(() => false);
+        if (ok) blanks.push(id);
+      }
+      if (blanks.length) await new Promise((r) => setTimeout(r, 250));
+      return { blanked: blanks.length };
+    }
+    case 'reload': {
+      const blanks = [];
+      for (const id of [...opened]) {
+        const ok = await chrome.tabs.update(id, { url: 'about:blank' }).then(() => true).catch(() => false);
+        if (ok) blanks.push(id);
+      }
+      if (blanks.length) await new Promise((r) => setTimeout(r, 250));
       // reply first, then restart; a reload mid-reply would lose the answer
-      setTimeout(() => chrome.runtime.reload(), 150);
-      return { reloading: true };
+      setTimeout(() => chrome.runtime.reload(), 200);
+      return { reloading: true, blanked: blanks.length };
+    }
     case 'ping':
       return { pong: true, version: chrome.runtime.getManifest().version, window: agentWindow,
                tabs: opened.size, socket: socket && socket.readyState };
@@ -1058,6 +1093,10 @@ async function handle(cmd) {
       lastUsed.set(id, Date.now());
       if (text === null) return { tabId: id, ok: false, app, copied: copy, why: 'the clipboard could not be read', error };
       return { tabId: id, ok: true, app, copied: copy, chars: text.length, text: text.slice(0, cmd.limit || 20000) };
+    }
+    case 'dialogs': {
+      if (cmd.clear) { dialogLog.length = 0; return { cleared: true, dialogs: [] }; }
+      return { dialogs: dialogLog.slice(-20), note: 'beforeunload is accepted, everything else dismissed' };
     }
     case 'metrics': {
       const id = cmd.tabId || (await lastUsedTab());

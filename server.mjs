@@ -300,6 +300,8 @@ const TOOLS = [
       limit: { type: 'number', description: 'cap on a returned string, 20000 by default' },
       confirm: { type: 'boolean', description: 'required for the main world' },
       tabId: { type: 'number' } }, required: ['code'] } },
+  { name: 'pi_dialogs', description: 'What the pages Pi drove tried to ask, and what the bridge answered: a beforeunload is accepted so a navigation is not stopped by a "leave site?" prompt, an alert, confirm or prompt is dismissed. Use clear to empty the log.',
+    inputSchema: { type: 'object', properties: { clear: { type: 'boolean' } } } },
   { name: 'pi_read_selection', description: 'Read the text an app can copy, for the ones that paint their content and expose nothing to extraction: select in the app, run its own Copy, and return the clipboard. Google Sheets takes a range (A1:C20) and returns tab-separated cells; a Docs document is selected whole. It replaces whatever the owner had on the clipboard.',
     inputSchema: { type: 'object', properties: {
       range: { type: 'string', description: 'Sheets only: a range like A1:C20, placed in the name box first' },
@@ -362,7 +364,7 @@ const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
   pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
-  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_handoff: 'handoff', pi_history: 'history', pi_eval: 'eval', pi_read_selection: 'readSelection', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
+  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_handoff: 'handoff', pi_history: 'history', pi_eval: 'eval', pi_read_selection: 'readSelection', pi_dialogs: 'dialogs', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
   pi_audit: 'audit', pi_har: 'har',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
@@ -903,7 +905,10 @@ if (process.env.PI_BRIDGE_WATCH !== '0') {
             timer = setTimeout(async () => {
               if (waiting.size) return;                 // never interrupt a command
               if (!extension || extension.readyState !== 1) return;
-              process.stderr.write('extension changed: closing its window and reloading\n');
+              process.stderr.write('extension changed: blanking its tabs, then reloading\n');
+              // blank first: a page holding a beforeunload makes Chrome ask "leave site?"
+              // over whatever the owner is doing, and a reload is not his decision to answer
+              await send({ type: 'blank' }).catch(() => undefined);
               // reset, not closeAll: a kept window would be orphaned by the restart and the
               // next worker, unable to adopt, would open another one every reload
               await send({ type: 'reset' }).catch(() => undefined);
