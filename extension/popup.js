@@ -46,30 +46,15 @@ async function paintArms() {
   }
 }
 
-// the tabs the bridge owns, so an arm names one the agent will actually use
-async function paintTabs() {
-  const sel = document.getElementById('armTab');
-  if (!sel) return;
-  const groups = await chrome.tabGroups.query({ title: 'Pi' }).catch(() => []);
-  const ids = new Set(groups.map((g) => g.windowId));
-  const tabs = (await chrome.tabs.query({}).catch(() => [])).filter((t) => t.id && t.groupId !== -1);
-  const groupIds = new Set(groups.map((g) => g.id));
-  const mine = tabs.filter((t) => groupIds.has(t.groupId));
-  const keep = sel.value;
-  sel.innerHTML = '<option value="any">any tab</option>' + mine
-    .map((t) => `<option value="${t.id}">${(t.title || t.url || 'tab').slice(0, 40).replace(/[<>&]/g, '')}</option>`).join('');
-  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
-}
-
 document.getElementById('armNow').onclick = async () => {
   const actions = [...document.querySelectorAll('input[name=arm]:checked')].map((x) => x.value);
   const minutes = Number(document.getElementById('armMinutes').value || 5);
-  const chosen = document.getElementById('armTab').value;
+  const anyTab = document.getElementById('armAnyTab').checked;
   const here = await chrome.tabs.getCurrent().catch(() => null);
   if (here) { document.getElementById('armState').textContent = 'arming is only possible from the toolbar popup'; return; }
   const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
   try {
-    await armCreate(actions, minutes, chosen === 'any' ? null : Number(chosen), true);
+    await armCreate(actions, minutes, anyTab ? null : (active ? active.id : null), true);
     await paintArms();
   } catch (e) {
     document.getElementById('armState').textContent = String(e.message || e);
@@ -77,7 +62,5 @@ document.getElementById('armNow').onclick = async () => {
 };
 
 document.getElementById('forget').addEventListener('click', () => setTimeout(paintArms, 50));
-paintTabs();
 paintArms();
 setInterval(paintArms, 1000);
-setInterval(paintTabs, 3000);

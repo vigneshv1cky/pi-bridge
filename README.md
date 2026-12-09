@@ -116,10 +116,8 @@ The scan catches the lazy majority and misses the careful minority. The fence an
 Actions with consequences need more than the agent's word. A confirmation is a flag the model sets for itself, so the four irreversible classes — **submit, upload, download and running JavaScript in the page's own world** — are refused unless an **arm** exists, and an arm can only be created by a click in the toolbar popup. The popup refuses to arm when it is opened in a tab rather than as the toolbar popup, so the bridge cannot create one: nothing in the protocol reaches it.
 
 ```
-popup: [x] submit  [x] upload  [ ] download  [ ] eval in page   2 min   [tab: any ▾]  [Arm]
+popup: [x] submit  [x] upload  [ ] download  [ ] eval in page    2 min   [Arm]
 ```
-
-The tab list is the bridge's own tabs, by title, with **any tab** as the default — arming "the active tab" was the first design and it armed the wrong one, because the popup's active tab is usually the owner's, not the one the agent is about to use.
 
 An arm names the classes, a tab (or any tab) and an expiry, and it is read from session storage by the worker on every consequential call. Until the owner arms, the refusal says exactly which box to tick and why:
 
