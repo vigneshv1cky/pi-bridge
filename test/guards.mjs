@@ -156,6 +156,12 @@ r = await call('pi_har', {});
 check('har: entries with urls', r.raw && r.raw.entries > 0 && r.raw.har.log.entries.every((e) => e.request.url), 'entries=' + (r.raw && r.raw.entries));
 await call('pi_unwatch');
 
+// the suite opens its own tabs, so it closes them: a test run must not leave a window
+const tidy = await call('pi_close_all');
+const left = await call('pi_inventory');
+const piWindows = ((left.raw && left.raw.windows) || []).filter((w) => (w.urls || []).some((u) => /^http:\/\/127\.0\.0\.1:8931/.test(u)));
+check('the suite leaves no window behind', piWindows.length === 0, JSON.stringify(piWindows.map((w) => w.id)));
+
 const failed = results.filter((x) => !x.ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);
 server.close();

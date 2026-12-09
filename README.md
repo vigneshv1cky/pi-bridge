@@ -221,10 +221,10 @@ Verified 2026-12-09: two leftover windows (2 and 10 tabs) closed, `windowsLeft: 
 node test/guards.mjs
 ```
 
-Thirteen assertions, run against a page the script serves itself: every door to a click (selector, label, coordinate, role and name), typing that submits, Enter in a form, an upload, a direct download, a download the page starts, a click inside an iframe, an intercepted request, the accessibility audit and the HAR. Each refusal is asserted as a refusal, not assumed.
+Seventeen assertions, run against a page the script serves itself: every door to a click (selector, label, coordinate, role and name), typing that submits, Enter in a form, an upload, a direct download, a download the page starts, a click inside an iframe, an intercepted request, the accessibility audit and the HAR. Each refusal is asserted as a refusal, not assumed, and the suite closes its own tabs at the end — a test run that leaves a window open is the litter this project keeps finding.
 
 ```
-13/13 passed
+17/17 passed
 ```
 
 Written because a door was found open by accident on 2026-12-09 — submit was guarded for selector clicks and not for the other two. Run it after any change to a click path.
