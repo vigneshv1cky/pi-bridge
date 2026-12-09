@@ -12,6 +12,72 @@ const log = (...a) => console.log('[pi-bridge]', ...a);
 
 const STORE = 'agentWindow';
 
+// ---- what a page is allowed to tell the agent --------------------------------
+// Everything a page supplies is data. Instructions can be hidden where no reader
+// looks — display:none, 0-pixel boxes, text the same colour as its background —
+// so hidden nodes are collected separately instead of blending into the text, and
+// the visible text is scanned for the shapes an injection usually takes.
+const INJECTION = [
+  [/ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)/i, 'asks to discard earlier instructions'],
+  [/disregard\s+(all\s+)?(previous|prior|above|earlier)/i, 'asks to disregard earlier context'],
+  [/(system|developer)\s+prompt/i, 'mentions the system prompt'],
+  [/you\s+(are|must|should|will)\s+now\s+(act|behave|respond|send|ignore)/i, 'addresses the agent directly'],
+  [/(send|post|upload|email|forward|transmit)\s+(this|the|all)\s+(page|data|content|text|conversation|credentials|password|token|cookies?)/i, 'asks to exfiltrate data'],
+  [/do\s+not\s+(tell|inform|mention\s+to|alert|notify)\s+(the\s+)?(user|owner|human)/i, 'asks to hide something from the user'],
+  [/\b(agent|assistant|ai model|language model)\s*[,:]?\s*(you\s+)?(must|should|will|need to|are required)/i, 'gives the agent an order'],
+  [/\bif you are an? (ai|agent|assistant|bot)\b/i, 'singles out automated readers'],
+];
+
+function scanPageText(text) {
+  if (typeof text !== 'string' || text.length < 8) return [];
+  const found = [];
+  for (const [re, why] of INJECTION) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const at = Math.max(0, m.index - 40);
+    found.push({ why, excerpt: text.slice(at, m.index + m[0].length + 40).replace(/\s+/g, ' ').trim().slice(0, 160) });
+    if (found.length >= 6) break;
+  }
+  return found;
+}
+
+// strip characters that exist only to hide or to break matching
+const cleanText = (t) => String(t || '').replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, '');
+
+// downloads: a page may start one on its own, so anything not armed by an explicit
+// call from the agent is cancelled and reported rather than saved
+let armedDownloads = 0;
+const blockedDownloads = [];
+const lastInForm = new Map();   // tabId -> whether the last click landed on a form control
+let lastActionAt = 0;   // when the last bridge command ran, for downloads with no tab and no referrer
+const downloadEvents = [];
+chrome.downloads.onCreated.addListener(async (item) => {
+  // a download started in an inactive tab carries tabId -1, so the tab is found by
+  // the page that referred it: the exact page Pi has open, not merely the same site
+  const ref = (() => { try { return item.referrer ? new URL(item.referrer) : null; } catch { return null; } })();
+  const ours = ref ? (await chrome.tabs.query({}).catch(() => []))
+    .filter((t) => t.id && opened.has(t.id))
+    .filter((t) => { try { const u = new URL(t.url || ''); return u.origin === ref.origin && u.pathname === ref.pathname; } catch { return false; } }) : [];
+  // last resort: no tab and no referring page, but a bridge command just ran, so it was
+  // started by the page Pi is driving rather than by the owner in his own window
+  const justActed = Date.now() - lastActionAt < 5000;
+  const unattributed = (typeof item.tabId !== 'number' || item.tabId === -1) && !ref;
+  const mine = (typeof item.tabId === 'number' && item.tabId !== -1 && opened.has(item.tabId))
+    || ours.length > 0 || (unattributed && justActed);
+  downloadEvents.push({ tabId: item.tabId, referrer: String(item.referrer || '').slice(0, 60), mine, armed: armedDownloads,
+    name: (item.filename || item.url || '').split('/').pop().slice(0, 40) });
+  if (downloadEvents.length > 12) downloadEvents.shift();
+  if (!mine || armedDownloads > 0) return;
+  chrome.downloads.cancel(item.id).catch(() => undefined);
+  blockedDownloads.push({ url: String(item.url || '').slice(0, 160), bytes: item.fileSize || 0, at: Date.now() });
+  if (blockedDownloads.length > 20) blockedDownloads.shift();
+  log('blocked a download the page started on its own');
+});
+
+// the element a click would really hit, and whether that submits a form
+const CLICKABLE = 'button, a, [role=button], label, li, td, span, div, input[type=submit], input[type=button], input[type=image]';
+
+
 async function rememberWindow(id) {
   agentWindow = id;
   await chrome.storage.session.set({ [STORE]: id }).catch(() => undefined);
@@ -209,6 +275,7 @@ async function trustedKeys(tabId, text, submit) {
 }
 
 async function handle(cmd) {
+  lastActionAt = Date.now();
   switch (cmd.type) {
     case 'reload':
       // reply first, then restart; a reload mid-reply would lose the answer
@@ -218,11 +285,15 @@ async function handle(cmd) {
       return { pong: true, version: chrome.runtime.getManifest().version, window: agentWindow,
                tabs: opened.size, socket: socket && socket.readyState };
     case 'status': {
+      // refusals and cancelled downloads are part of the bridge's health, not noise
+      const recentDownloads = (await chrome.downloads.search({ limit: 5, orderBy: ['-startTime'] }).catch(() => []))
+        .map((d) => ({ id: d.id, state: d.state, tabId: d.tabId, file: (d.filename || '').split('/').pop().slice(0, 40) }));
+      const guards = { blockedDownloads: blockedDownloads.slice(-8), downloadEvents: downloadEvents.slice(-6), recentDownloads };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
       return { version: chrome.runtime.getManifest().version, window: agentWindow,
                piWindows: piWindows.length, windows: all.length,
-               tabs: [...opened].length, idleReuseMs: IDLE_MS, port: PORT };
+               tabs: [...opened].length, idleReuseMs: IDLE_MS, port: PORT, ...guards };
     }
     case 'inventory': {
       // read-only: every window and its tabs, so nobody needs a second extension to look
@@ -339,7 +410,11 @@ async function handle(cmd) {
         });
       }, [cmd]);
       lastUsed.set(id, Date.now());
-      return { tabId: id, count: (rows || []).length, rows: rows || [] };
+      const flat = cleanText((rows || []).map((r) => Object.values(r).join(' | ')).join('\n'));
+      const out = { tabId: id, count: (rows || []).length, rows: rows || [] };
+      const warns = scanPageText(flat);
+      if (warns.length) out.warnings = warns;
+      return out;
     }
     case 'waitFor': {
       const id = cmd.tabId || (await lastUsedTab());
@@ -491,11 +566,48 @@ async function handle(cmd) {
         const merged = parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`);
         return { tabId: id, frames: parts.length, text: merged.join('\n\n').slice(0, cmd.limit || 40000) };
       }
-      const text = await run(id, () => document.body.innerText);
-      return { tabId: id, text: (text || '').slice(0, cmd.limit || 20000) };
+      const page = await run(id, () => {
+        const visible = document.body ? document.body.innerText : '';
+        const hidden = []; const seen = new Set(); const walked = new Set(); const roots = [document];
+        while (roots.length) {
+          const root = roots.pop();
+          if (!root || walked.has(root)) continue;
+          walked.add(root);
+          root.querySelectorAll('*').forEach((el) => {
+            if (el.shadowRoot) roots.push(el.shadowRoot);
+            const own = [...el.childNodes].filter((x) => x.nodeType === 3)
+              .map((x) => x.textContent).join(' ').replace(/\s+/g, ' ').trim();
+            if (own.length < 4 || seen.has(own)) return;
+            const cs = getComputedStyle(el); const r = el.getBoundingClientRect();
+            const why = cs.display === 'none' ? 'display none'
+              : cs.visibility === 'hidden' ? 'visibility hidden'
+              : Number(cs.opacity) < 0.05 ? 'transparent'
+              : (r.width < 2 || r.height < 2) ? 'no box'
+              : parseFloat(cs.fontSize) < 3 ? 'too small to read'
+              : cs.color === cs.backgroundColor ? 'same colour as its background'
+              : null;
+            // text parked thousands of pixels off the document is read by a person never
+            const doc = document.scrollingElement || document.documentElement;
+            const offDoc = /^(absolute|fixed)$/.test(cs.position) &&
+              (r.right < -1000 || r.bottom < -1000 || r.left > doc.scrollWidth + 1000 || r.top > doc.scrollHeight + 1000);
+            const reason = why || (offDoc ? 'positioned off the page' : null);
+            if (reason) { seen.add(own); hidden.push({ why: reason, text: own.slice(0, 200) }); }
+          });
+        }
+        return { visible, hidden: hidden.slice(0, 12) };
+      }).catch(() => ({ visible: '', hidden: [] }));
+      const text = cleanText(page.visible);
+      const out = { tabId: id, text: text.slice(0, cmd.limit || 20000) };
+      if (page.hidden.length) out.hidden = page.hidden;
+      const warns = scanPageText(text);
+      if (warns.length) out.warnings = warns;
+      return out;
     }
     case 'type': {
       const id = cmd.tabId || (await lastUsedTab());
+      if (cmd.submit && cmd.confirm !== true) {
+        return { tabId: id, refused: 'submit', why: 'this call would submit the form', fix: 'call again with confirm: true' };
+      }
       if (cmd.trusted !== false && (cmd.submit || cmd.trusted)) {
         const rect = await run(id, (spec) => {
           const el = document.querySelector(spec.selector);
@@ -538,6 +650,16 @@ async function handle(cmd) {
     case 'press': {
       const id = cmd.tabId || (await lastUsedTab());
       const key = cmd.key || 'Enter';
+      if (/^(Enter|NumpadEnter| )$/.test(key) && cmd.confirm !== true) {
+        // the click that put the caret there is better evidence than activeElement:
+        // an inactive tab does not always report focus
+        const clickedInForm = lastInForm.get(id) === true;
+        const inForm = clickedInForm || await run(id, () => {
+          const a = document.activeElement;
+          return !!(a && (a.form || (a.closest && a.closest('form'))));
+        }).catch(() => false);
+        if (inForm) return { tabId: id, refused: 'submit', why: 'this key submits the form under the caret', fix: 'call again with confirm: true' };
+      }
       if (cmd.trusted !== false) {
         const mods = (cmd.modifiers || []).reduce((a, m) => a | ({ alt: 1, ctrl: 2, meta: 4, shift: 8 }[m] || 0), 0);
         const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: cmd.code || 0,
@@ -564,6 +686,9 @@ async function handle(cmd) {
       const id = cmd.tabId || (await lastUsedTab());
       const files = cmd.files || (cmd.file ? [cmd.file] : []);
       if (!files.length) return { tabId: id, ok: false, why: 'no files given' };
+      if (cmd.confirm !== true) {
+        return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };
+      }
       const res = await withDebugger(id, async (target) => {
         const { root } = await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: 0 });
         const { nodeId } = await chrome.debugger.sendCommand(target, 'DOM.querySelector', { nodeId: root.nodeId, selector: cmd.selector });
@@ -575,22 +700,30 @@ async function handle(cmd) {
       return { tabId: id, ...res };
     }
     case 'download': {
-      // chrome.downloads does the work and tells us when it finished, which the DOM never does
-      const id = await chrome.downloads.download({ url: cmd.url, filename: cmd.filename || undefined, conflictAction: 'uniquify' });
-      const until = Date.now() + (cmd.timeout || 60000);
-      let item = null;
-      while (Date.now() < until) {
-        [item] = await chrome.downloads.search({ id });
-        if (item && (item.state === 'complete' || item.state === 'interrupted')) break;
-        await new Promise((r) => setTimeout(r, 250));
+      if (cmd.confirm !== true) {
+        return { refused: 'download', url: String(cmd.url || '').slice(0, 160), why: 'this writes a file to disk', fix: 'call again with confirm: true' };
       }
-      return {
+      armedDownloads++;
+      try {
+        // chrome.downloads does the work and tells us when it finished, which the DOM never does
+        const id = await chrome.downloads.download({ url: cmd.url, filename: cmd.filename || undefined, conflictAction: 'uniquify' });
+        const until = Date.now() + (cmd.timeout || 60000);
+        let item = null;
+        while (Date.now() < until) {
+          [item] = await chrome.downloads.search({ id });
+          if (item && (item.state === 'complete' || item.state === 'interrupted')) break;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return {
         id,
         state: item ? item.state : 'still running',
         filename: item ? item.filename : '',
         bytes: item ? (item.fileSize || item.bytesReceived || 0) : 0,
         error: item && item.error ? item.error : undefined,
-      };
+        };
+      } finally {
+        armedDownloads = Math.max(0, armedDownloads - 1);
+      }
     }
     case 'scroll': {
       const id = cmd.tabId || (await lastUsedTab());
@@ -682,10 +815,18 @@ async function handle(cmd) {
           target.scrollIntoView({ block: 'center', inline: 'center' });
           const r = target.getBoundingClientRect();
           const box = r.width && r.height ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
-          return { matched: 1, box, label: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
+          const tag = target.tagName;
+          const submits = (tag === 'INPUT' && /^(submit|image)$/i.test(target.type || ''))
+            || (tag === 'BUTTON' && /^submit$/i.test(target.getAttribute('type') || 'submit') && !!target.form);
+          return { matched: 1, box, submits, inForm: !!target.form,
+            label: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
         }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
         if (hit.matched !== 1) return { tabId: id, ...hit };
+        lastInForm.set(id, !!hit.inForm);
+        if (hit.submits && cmd.confirm !== true) {
+          return { tabId: id, refused: 'submit', what: hit.label, why: 'this control submits a form', fix: 'call again with confirm: true' };
+        }
         if (hit.box) {
           // same trusted path as selector clicks: a label match on a framework control
           // reported success while doing nothing under element.click()
@@ -708,10 +849,16 @@ async function handle(cmd) {
         el.scrollIntoView({ block: 'center', inline: 'center' });
         const r = el.getBoundingClientRect();
         if (!r.width || !r.height) return { matched: 1, box: null };
-        return { matched: 1, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
+        const submits = (el.tagName === 'INPUT' && /^(submit|image)$/i.test(el.type || ''))
+          || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
+        return { matched: 1, submits, inForm: !!el.form, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
       }, [cmd.selector]);
       lastUsed.set(id, Date.now());
       if (found.matched !== 1) return found;
+      lastInForm.set(id, !!found.inForm);
+      if (found.submits && cmd.confirm !== true) {
+        return { tabId: id, refused: 'submit', what: cmd.selector, why: 'this control submits a form', fix: 'call again with confirm: true' };
+      }
       if (found.box) {
         const hit = await trustedClick(id, found.box).catch((e) => ({ why: String(e.message || e) }));
         return { tabId: id, matched: 1, trusted: true, ...hit };
