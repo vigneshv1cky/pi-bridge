@@ -269,7 +269,7 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 - One recording at a time, one watcher at a time — they are single values in the extension, so a second request is refused rather than keyed by tab.
 - The body mirror keeps fifty entries; a very long session still loses the oldest.
 - A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
-- A tab that refuses to close has no assertion: making one refuse on demand needs a browser that behaves differently from this one.
+- A tab that refuses to close has no assertion: making one refuse on demand needs a browser that behaves differently from this one. What that costs was found the hard way on 2026-12-09 — `pi_close_all` used to clear its tab record wholesale, so the survivors became unprovable and a window of them was unclosable by any tool. A failed tab now stays in the record, is reported in `refused`, and the closed count excludes it.
 
 ## Behaviour worth knowing
 

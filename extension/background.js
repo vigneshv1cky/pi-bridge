@@ -2215,8 +2215,13 @@ async function handle(cmd) {
           .find((t) => t.id && !opened.has(t.id) && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
         kept = existing || await chrome.tabs.create({ url: 'about:blank', active: false, windowId: agentWindow }).catch(() => null);
       }
-      for (const id of ids) await chrome.tabs.remove(id).catch(() => undefined);
-      opened.clear();
+      // a tab that refuses to close stays in the record: clearing the set wholesale made the
+      // survivors unprovable, and a window of them unclosable by any tool
+      const refused = [];
+      for (const id of ids) {
+        const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
+        if (ok) unmarkOpened(id); else refused.push(id);
+      }
       // the group is gone by now, so removing the window cannot make Chrome save one; this is
       // the whole point of the ordering above
       let windowClosed = false;
@@ -2227,7 +2232,7 @@ async function handle(cmd) {
           agentWindow = undefined; windowClosed = true;
         }
       }
-      return { closed: ids.length, windowClosed, windowKept: windowClosed ? null : agentWindow };
+      return { refused, closed: ids.length - refused.length, windowClosed, windowKept: windowClosed ? null : agentWindow };
     }
     default:
       return { error: 'unknown command: ' + cmd.type };

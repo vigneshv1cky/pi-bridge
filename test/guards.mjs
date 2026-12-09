@@ -289,6 +289,8 @@ await call('pi_record_stop', {});
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');
 const left = await call('pi_inventory');
+const tabsAfter = (await call('pi_tabs')).raw.tabs || [];
+check('close all leaves no tab in the record', tabsAfter.length === 0, JSON.stringify(tabsAfter.map((t) => t.url).slice(0, 4)));
 const windowsAfter = ((left.raw && left.raw.windows) || []).length;
 check('the suite leaves no window behind', windowsAfter <= windowsBefore,
   'before ' + windowsBefore + ', after ' + windowsAfter);
