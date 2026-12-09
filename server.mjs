@@ -43,8 +43,8 @@ const wss = new WebSocketServer({
   // only the extension presenting the shared token may drive the browser
   verifyClient: ({ req }, done) => {
     const wanted = 'pi-bridge.' + TOKEN;
-    const presented = (req.headers['sec-websocket-protocol'] || '').split(',').map(s => s.trim());
-    done(presented.includes(wanted), 401, 'bad token');
+    const presented = (req.headers['sec-websocket-protocol'] || '').split(',').map((s) => s.trim());
+    done(presented.some((p) => safeEqual(p, wanted)), 401, 'bad token');
   },
   handleProtocols: () => 'pi-bridge.' + TOKEN,
 });
@@ -267,7 +267,7 @@ const TOOLS = [
       settle: { type: 'number', description: 'ms to wait after load for late requests, 600 by default' } } } },
   { name: 'pi_unwatch', description: 'Stop the network and console recording.', inputSchema: { type: 'object', properties: {} } },
   { name: 'pi_network', description: 'What the watched page fetched: method, url, status, mime, and failed requests with their error. Filter by regex, or by request or response.',
-    inputSchema: { type: 'object', properties: { filter: { type: 'string' }, type: { type: 'string', enum: ['request', 'response', 'failed'] }, limit: { type: 'number' } } } },
+    inputSchema: { type: 'object', properties: { filter: { type: 'string' }, kind: { type: 'string', enum: ['request', 'response', 'failed'], description: 'only this kind of entry; called kind because type is the command name in this protocol' }, limit: { type: 'number' } } } },
   { name: 'pi_console', description: 'What the watched page logged, and the exceptions and browser errors it raised. The console without a devtools window.',
     inputSchema: { type: 'object', properties: { filter: { type: 'string' }, limit: { type: 'number' } } } },
   { name: 'pi_style', description: 'Computed styles and the box of the elements matching a selector: display, position, size, margins, font, colour, opacity, z-index, transition, transform. Exact values from the live DOM, never a guess from a screenshot.',
@@ -345,6 +345,43 @@ function dirRefusal(dir) {
   const root = recordRoot();
   if (abs !== root && !abs.startsWith(root + path.sep)) return { refused: 'recording', dir: abs, why: 'outside the recordings root', root };
   return null;
+}
+
+// ---- L4: compare secrets without leaking where they differ ---------------------
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+// ---- M4: page data can carry secrets, so the obvious ones are redacted ---------
+const SENSITIVE_KEY = /(token|secret|password|passwd|api[-_]?key|auth|session|sig|signature|credential|cookie|bearer)/i;
+const TOKEN_SHAPES = [
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{8,}/g,
+  /\b(ghp|gho|ghs)_[A-Za-z0-9]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+];
+
+function redactText(text) {
+  if (typeof text !== 'string' || !text) return text;
+  let out = text.slice(0, 200000);
+  for (const re of TOKEN_SHAPES) out = out.replace(re, '[redacted]');
+  return out;
+}
+
+function redactUrl(url) {
+  const raw = String(url || '');
+  try {
+    const u = new URL(raw);
+    let touched = false;
+    for (const key of [...u.searchParams.keys()]) {
+      if (SENSITIVE_KEY.test(key)) { u.searchParams.set(key, '[redacted]'); touched = true; }
+    }
+    if (u.username || u.password) { u.username = ''; u.password = ''; touched = true; }
+    return touched ? u.toString() : raw;
+  } catch { return raw; }
 }
 
 const STARTED = Date.now();
@@ -526,12 +563,25 @@ async function callTool(name, args = {}) {
     if (bad.length) return { content: [{ type: 'text', text: `refused, not from a listing: ${bad.join(', ')}` }], isError: true };
   }
   let reply;
-  reply = await send({ type, ...args });
+  // the command name must win: an argument called type would otherwise become the command
+  reply = await send({ ...args, type });
   if (name === 'pi_saved_groups' && reply.ok && reply.result) {
     for (const g of reply.result.found || []) seenGroupIds.add(g.id);
   }
   if (!reply.ok) return { content: [{ type: 'text', text: reply.error || 'failed' }], isError: true };
   const result = reply.result || {};
+  // anything that carries page traffic is redacted before it reaches the transcript
+  if (['pi_network', 'pi_har', 'pi_console'].includes(name)) {
+    if (Array.isArray(result.rows)) result.rows = result.rows.map((r) => ({ ...r, url: r.url ? redactUrl(r.url) : r.url }));
+    if (Array.isArray(result.console)) result.console = result.console.map((c) => ({ ...c, text: redactText(c.text) }));
+    if (Array.isArray(result.errors)) result.errors = result.errors.map((c) => ({ ...c, text: redactText(c.text) }));
+    if (result.har && result.har.log && Array.isArray(result.har.log.entries)) {
+      result.har.log.entries = result.har.log.entries.map((e) => ({ ...e,
+        request: { ...e.request, url: redactUrl(e.request.url) },
+        response: { ...e.response, content: { ...e.response.content, text: redactText(e.response.content.text) } } }));
+    }
+    result.redacted = 'sensitive query values, bearer tokens, JWTs, provider keys and userinfo become [redacted]';
+  }
   // a tool that builds its own content — several images, for instance — passes it through
   if (result.raw && Array.isArray(result.content)) return { content: result.content };
   if (result.dataUrl) return { content: [{ type: 'image', data: String(result.dataUrl).split(',')[1], mimeType: 'image/jpeg' }] };
@@ -623,8 +673,10 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
     // 3. JSON only, which a cross-origin page cannot send without a preflight
     if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return deny(415, 'content-type must be application/json');
     // 4. the same per-install token the extension uses
-    const presented = String(req.headers['x-pi-token'] || (() => { try { return new URL(req.url, 'http://x').searchParams.get('token'); } catch { return ''; } })() || '');
-    if (presented !== TOKEN) return deny(401, 'token required: send x-pi-token, or ?token=');
+    // a query string lands in shell history and in ps output; the header does not
+    if (String(req.url || '/').includes('token=')) return deny(400, 'the token goes in the x-pi-token header, not the url');
+    const presented = String(req.headers['x-pi-token'] || '');
+    if (!safeEqual(presented, TOKEN)) return deny(401, 'token required: send x-pi-token');
     let body = '';
     req.on('data', (c) => { body += c; if (body.length > 1_000_000) req.destroy(); });
     req.on('end', async () => {

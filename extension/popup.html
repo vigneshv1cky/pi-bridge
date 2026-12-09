@@ -15,7 +15,9 @@
   <h1>Pi Bridge token</h1>
   <p>Run <code>cat ~/.pi-bridge/token</code> and paste it here. The server prints the path when it starts.</p>
   <input id="token" placeholder="paste the token" spellcheck="false" autocomplete="off">
+  <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="remember" style="width:auto"> keep it on this Mac between restarts</label>
   <button id="save">Save</button>
+  <button id="forget" style="background:#888">Forget</button>
   <p id="state"></p>
   <script src="popup.js"></script>
 </body></html>

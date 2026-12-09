@@ -177,6 +177,19 @@ Downloads a page starts are attributed by tab id, then by the referring page, th
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
 
+## Secrets in page data, and other edges
+
+| Rule | Why | Verified |
+|---|---|---|
+| `pi_network`, `pi_console` and `pi_har` redact the value of any query key matching token, secret, password, key, auth, session, sig, credential, cookie, bearer — and bearer tokens, JWTs, provider keys and userinfo wherever they appear | page traffic carries credentials, and the transcript is a log | `access_token=SECRET` came back `access_token=%5Bredacted%5D`; `Bearer abc…` in a console line came back `[redacted]` |
+| The door takes the token in `x-pi-token` only, never in the url | a query string lands in shell history and `ps` | `?token=` → 400, header → 200 |
+| Both token comparisons hash first and use `timingSafeEqual` | where two secrets differ should not be measurable | code |
+| `pi_css` refuses a value containing `url(`, `@import`, `expression(`, `javascript:` or `behavior:` | a style that fetches is a request, not a style | `url(https://…)` refused, `margin: 0` applied |
+| An intercept pattern is matched as a **glob**: metacharacters are escaped and only `*` is special | a caller-supplied expression can backtrack the worker into a stall | `api/(a+)+$` matched literally |
+| The token is kept in session storage by default, survives a worker restart, and goes when Chrome closes; "keep it on this Mac" writes it to disk, and Forget removes both | plaintext on disk is a choice, not a default | popup |
+
+**One breaking rename:** `pi_network`'s filter argument is now `kind`, not `type`. `type` is the command name in the wire protocol, and the collision meant a filter always defeated its own query — `seen 4, returned 0`. Found while checking the redaction, not while writing it.
+
 ## What a file and a url may be
 
 Two paths could take data off the machine, and both are now closed by rule rather than by a confirmation flag:

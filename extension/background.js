@@ -635,7 +635,8 @@ async function handle(cmd) {
       await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
       const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
-      const rows = watched.requests.filter((r) => (cmd.type ? r.type === cmd.type : true)).filter((r) => (filter ? filter.test(r.url || r.error || '') : true));
+      // 'type' is the command name in this protocol, so the filter is called 'kind'
+      const rows = watched.requests.filter((r) => (cmd.kind ? r.type === cmd.kind : true)).filter((r) => (filter ? filter.test(r.url || r.error || '') : true));
       return { tabId: watched.tabId, seen: watched.requests.length, returned: rows.slice(-(cmd.limit || 80)).length,
                rows: rows.slice(-(cmd.limit || 80)) };
     }
@@ -740,7 +741,11 @@ async function handle(cmd) {
         return { tabId: id, intercepting: 0, cleared: true };
       }
       if (!cmd.pattern) return { tabId: id, ok: false, why: 'give a pattern, for example "api/orders"' };
-      interceptRules.push({ pattern: new RegExp(cmd.pattern, 'i'), action: cmd.action || 'fail',
+      if (String(cmd.pattern).length > 200) return { tabId: id, ok: false, why: 'pattern too long' };
+      // matched as a glob: every metacharacter is escaped and only * is special, so a
+      // caller-supplied expression cannot backtrack the worker into a stall
+      const glob = String(cmd.pattern).split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+      interceptRules.push({ pattern: new RegExp(glob, 'i'), action: cmd.action || 'fail',
         to: cmd.to, delayMs: cmd.delayMs, error: cmd.error });
       await withDebugger(id, async (t) => {
         await cdp(t, 'Fetch.enable', { patterns: [{ urlPattern: '*' }] });
@@ -852,6 +857,12 @@ async function handle(cmd) {
         if (!spec.props || !Object.keys(spec.props).length) {
           const rules = [...document.querySelectorAll(TAG)].map((x) => x.textContent).join('\n').trim();
           return { present: !!rules, rules: rules.slice(0, 4000) };
+        }
+        // a value that can fetch or execute is not a style: url(), @import, expression()
+        for (const value of Object.values(spec.props)) {
+          if (/url\s*\(|@import|expression\s*\(|javascript:|behavior\s*:|-moz-binding/i.test(String(value))) {
+            return { refused: 'value', value: String(value).slice(0, 60), why: 'that value can fetch or execute, not just style' };
+          }
         }
         let el = document.querySelector(TAG);
         if (!el) { el = document.createElement('style'); el.setAttribute('data-pi-css', '1'); document.head.appendChild(el); }
@@ -1789,7 +1800,7 @@ chrome.runtime.onStartup.addListener(() => { adoptOrCreate().then(async (id) => 
 chrome.runtime.onInstalled.addListener(() => { adoptOrCreate().then(async (id) => sweep(id)).catch(() => undefined); });
 
 async function loadToken() {
-  const { piToken } = await chrome.storage.local.get('piToken').catch(() => ({}));
+  const { piToken } = await (chrome.storage.session.get('piToken').then((x) => x.piToken ? x : chrome.storage.local.get('piToken'))).catch(() => ({}));
   TOKEN = piToken || null;
   return TOKEN;
 }
@@ -1821,7 +1832,8 @@ function connect() {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.piToken) {
+  // both places are watched: session by default, local only when the owner opted in
+  if ((area === 'local' || area === 'session') && changes.piToken) {
     TOKEN = changes.piToken.newValue || null;
     if (TOKEN) { try { socket && socket.close(); } catch {} connect(); }
   }
