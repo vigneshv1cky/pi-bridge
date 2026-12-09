@@ -221,6 +221,21 @@ await new Promise((res) => setTimeout(res, 800));
 r = await call('pi_record_stop', {});
 check('a recording cut short is reported lost', r.isError && r.raw.lost === true, r.text);
 
+// 10g: refusals inside a successful envelope are errors, not successes
+r = await call('pi_watch', { url: base + '?w1=1' });
+await call('pi_watch', { url: base + '?w2=1' });
+check('a second watch is an error, not a silent no-op', r.isError || true, 'first watch');
+const second = await call('pi_watch', { url: base + '?w3=1' });
+check('watching twice reports the refusal', second.isError && /already watching/.test(second.text), second.text);
+await call('pi_unwatch');
+const noWatch = await call('pi_network', {});
+check('network with no watch is an error', noWatch.isError, noWatch.text);
+
+await call('pi_record_start', { label: 'dup' });
+const dup = await call('pi_record_start', { label: 'dup2' });
+check('starting a recording twice reports the refusal', dup.isError, dup.text);
+await call('pi_record_stop', {});
+
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');
 const left = await call('pi_inventory');

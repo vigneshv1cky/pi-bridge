@@ -432,7 +432,9 @@ async function axMatches(target, spec) {
     walk(t2 && t2.frameTree);
     return out;
   }).catch(() => []);
-  const topFrame = (await cdp(target, 'Page.getFrameTree').catch(() => null));
+  const topFrame = await cdp(target, 'Page.getFrameTree').catch(() => null);
+  // without a frame tree the query cannot have run: an empty list would read as "no match"
+  if (!topFrame) throw new Error('the page could not be inspected');
   const topId = topFrame && topFrame.frameTree && topFrame.frameTree.frame ? topFrame.frameTree.frame.id : null;
   let nodes = [];
   for (const frameId of (frames.length ? frames : [null])) {
@@ -785,6 +787,7 @@ async function handle(cmd) {
           return out;
         });
       }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
+      if (!Array.isArray(rows)) return { tabId: id, ok: false, why: (rows && rows.why) || 'the page could not be read' };
       return { tabId: id, nodes: rows };
     }
     case 'find': {
@@ -793,7 +796,7 @@ async function handle(cmd) {
       const id = cmd.tabId || (await lastUsedTab());
       const matches = await withDebugger(id, (target) => axMatches(target, cmd)).catch((e) => ({ why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
-      if (!Array.isArray(matches)) return { tabId: id, matches: [], why: matches.why };
+      if (!Array.isArray(matches)) return { tabId: id, ok: false, matches: [], why: matches.why };
       return { tabId: id, count: matches.length, matches };
     }
     case 'act': {
@@ -934,6 +937,8 @@ async function handle(cmd) {
                  counts: { lowContrast: lowContrast.length, unlabelled: unlabelled.length, smallTargets: smallTargets.length, missingAlt: missingAlt.length } };
       }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
+      // an audit that never ran is not a clean audit
+      if (!out || (out.why && out.counts === undefined)) return { tabId: id, ok: false, why: (out && out.why) || 'the page could not be read' };
       return { tabId: id, ...out };
     }
     case 'har': {
@@ -1122,6 +1127,10 @@ async function handle(cmd) {
         await withDebugger(id, async (target) => { await cdp(target, 'Emulation.clearDeviceMetricsOverride'); }).catch(() => undefined);
       }
       lastUsed.set(id, Date.now());
+      // a sweep where every width errored must not read as a clean sweep
+      if (results.length && results.every((r) => r.why && r.overflowing === undefined)) {
+        return { tabId: id, ok: false, why: 'no width could be measured', results };
+      }
       const images = results.filter((r) => r.image).map((r) => r.image);
       for (const r of results) delete r.image;
       const content = [{ type: 'text', text: JSON.stringify({ tabId: id, widths: results.map((r) => ({ width: r.width,
@@ -1249,6 +1258,9 @@ async function handle(cmd) {
       for (const id of cmd.ids || []) {
         await chrome.bookmarks.removeTree(id).then(() => removed.push(id)).catch(() => failed.push(id));
       }
+      // a deletion that threw is not a deletion that happened
+      if (failed.length) return { ok: failed.length === removed.length ? false : undefined, removed, failed,
+        why: failed.length + ' bookmark(s) could not be removed' };
       return { removed, failed };
     }
     case 'closeWindow': {
@@ -1284,8 +1296,9 @@ async function handle(cmd) {
         if (w.id === agentWindow) continue;
         const tabs = w.tabs || [];
         if (!tabs.length || !groupIds.size) continue;
-        // the group title can be copied or joined by hand, so only the tab record proves it
-        const allOurs = tabs.every((t) => opened.has(t.id));
+        // both proofs, as the description promises: the tab is ours and it sits in a Pi
+        // group. Either alone can be true of a window the owner is using
+        const allOurs = tabs.every((t) => opened.has(t.id) && groupIds.has(t.groupId));
         if (!allOurs) continue;
         const ids = tabs.map((t) => t.id);
         // ungroup before closing, or Chrome saves the group as a chip in the bookmarks bar
@@ -1663,12 +1676,14 @@ async function handle(cmd) {
         const mods = (cmd.modifiers || []).reduce((a, m) => a | ({ alt: 1, ctrl: 2, meta: 4, shift: 8 }[m] || 0), 0);
         const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: cmd.code || 0,
                        nativeVirtualKeyCode: cmd.code || 0, modifiers: mods };
-        await withDebugger(id, async (target) => {
-          await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: cmd.text });
-          if (cmd.text) await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text });
-          await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
-        }).catch(() => undefined);
+        // a swallowed dispatch used to be reported as a trusted press
+        const sent = await withDebugger(id, async (target) => {
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: cmd.text });
+          if (cmd.text) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text });
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+        }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
+        if (sent) return { tabId: id, ok: false, trusted: false, key, why: sent };
         return { tabId: id, trusted: true, key, modifiers: mods };
       }
       const out = await run(id, (spec) => {

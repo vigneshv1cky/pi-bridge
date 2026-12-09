@@ -155,6 +155,24 @@ Downloads a page starts are attributed by tab id, then by the referring page, th
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
 
+## Failing closed, not just failing where we looked
+
+The envelope fault was systemic, so the fix is in one place: the server now reads the inside of every reply and turns `ok: false`, `refused` and `lost` into an error for **every** tool, instead of a handful of them being checked by hand. Tools that used to fail silently now say so:
+
+| Tool | What used to read as success | Now |
+|---|---|---|
+| `pi_watch` on a second tab | a watcher that was never started, with the first tab's rows | an error naming the tab already watched |
+| `pi_network`, `pi_console`, `pi_har` with no watch | a page that made no requests | an error saying to watch first |
+| `pi_record_start` a second time | started, with a folder created for nothing | an error, and the empty folder removed |
+| `pi_audit` on an unreadable page | a page with no contrast, label or target-size defects | an error saying it could not be read |
+| `pi_sweep` where every width failed | a clean sweep at every width | an error saying no width could be measured |
+| `pi_press` whose dispatch was swallowed | a trusted key press | an error |
+| a bookmark deletion that threw | a completed delete | the ids that failed, and why |
+
+Two more, both from the review: `pi_handoff` and `pi_wait_for` now get a deadline longer than their own wait, so a sign-in is not reported as failed while Pi's window is still in front of the owner; and `pi_close_stray` requires both proofs its description promises — the tab in the record **and** in a Pi group — where it had quietly been using only the first.
+
+Verified: watching twice is an error; network without a watch is an error; a second recording start is an error with no folder left behind; audit and sweep on `chrome://newtab` report that they could not read the page. Guards 33/33.
+
 ## Whole-file review: what it found, and the fixes
 
 A review of the entire extension and server, not a diff, found four criticals and four highs. Two were the categories the project had already claimed to handle.

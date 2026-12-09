@@ -108,6 +108,10 @@ setInterval(() => {
 const SLOW_TOOLS = ['pi_download', 'pi_collect', 'pi_read_many', 'pi_record_stop', 'pi_gif', 'pi_har', 'pi_sweep', 'pi_audit', 'pi_record_start'];
 
 function deadlineFor(name, args) {
+  // the tool's own wait plus room to answer: a caller told "timeout" while the window is
+  // still raised in front of him has been misinformed about the world
+  if (name === 'pi_handoff') return Math.min(600000, Number(args.timeoutMs || 120000)) + 20000;
+  if (name === 'pi_wait_for') return Number(args.timeout || 10000) + 15000;
   if (name === 'pi_download') return Math.max(45000, Number(args.timeout || 60000) + 15000);
   if (SLOW_TOOLS.includes(name)) return 120000;
   return 45000;
@@ -450,6 +454,17 @@ function journalPut(key, reply) {
   journal.delete(journal.keys().next().value);
 }
 
+// the extension answers ok: true for any command it processed, with the outcome inside.
+// A tool that can refuse must therefore be checked on the inside, not the envelope.
+function innerRefusal(r) {
+  const inner = r && r.result;
+  if (!inner) return null;
+  if (inner.lost === true) return { lost: true, why: inner.why };
+  if (inner.ok === false) return { why: inner.why || inner.error || 'refused' };
+  if (inner.refused) return { refused: inner.refused, why: inner.why };
+  return null;
+}
+
 const STARTED = Date.now();
 const seenGroupIds = new Set();
 
@@ -485,8 +500,15 @@ async function callTool(name, args = {}) {
   if (name === 'pi_snapshot') {
     const label = String(args.name || 'default');
     const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true, withUrl: true });
-    if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not read the page' }], isError: true };
+    const why = innerRefusal(r);
+    if (!r.ok || why) return { content: [{ type: 'text', text: (why && why.why) || r.error || 'could not read the page' }], isError: true };
     const lines = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const snapUrl = (r.result && r.result.url) || null;
+    if (!lines.length || !snapUrl) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'snapshot',
+        why: !snapUrl ? 'the page could not be read, so there is no address to compare against' : 'the page has no text to compare',
+        fix: 'check the tab and try again' }) }], isError: true };
+    }
     // the tab and its address are kept: a diff against a different page is fiction
     snapshots.set(label, { lines, at: Date.now(), tabId: (r.result && r.result.tabId) || args.tabId || null,
       url: (r.result && r.result.url) || null });
@@ -498,7 +520,8 @@ async function callTool(name, args = {}) {
     const before = snapshots.get(label);
     if (!before) return { content: [{ type: 'text', text: 'no snapshot called ' + label + ': call pi_snapshot first' }], isError: true };
     const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, plain: true, withUrl: true });
-    if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not read the page' }], isError: true };
+    const whyText = innerRefusal(r);
+    if (!r.ok || whyText) return { content: [{ type: 'text', text: (whyText && whyText.why) || r.error || 'could not read the page' }], isError: true };
     const nowUrl = (r.result && r.result.url) || null;
     if (before.url && nowUrl && before.url !== nowUrl && args.allowDifferentPage !== true) {
       return { content: [{ type: 'text', text: JSON.stringify({ refused: 'diff', why: 'the page has changed since the snapshot',
@@ -523,13 +546,28 @@ async function callTool(name, args = {}) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { fs.chmodSync(dir, 0o700); } catch { /* best effort on an existing folder */ }
     const r = await send({ type: 'recordStart', session, tabId: args.tabId, width: args.width, quality: args.quality });
-    if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not start a recording' }], isError: true };
+    const whyStart = innerRefusal(r);
+    // a second start answers ok:false inside a successful envelope, and used to be reported
+    // as started, with a folder created for a recording that did not exist
+    if (!r.ok || whyStart) {
+      if (whyStart) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* nothing to remove */ } }
+      return { content: [{ type: 'text', text: (whyStart && whyStart.why) || r.error || 'could not start a recording' }], isError: true };
+    }
     recording = { session, dir, frames: [], started: Date.now(), tabId: r.result.tabId };
     return { content: [{ type: 'text', text: JSON.stringify({ started: true, session, dir, tabId: r.result.tabId,
       note: 'frames are written here as the page paints; pi_record_stop assembles the video' }) }] };
   }
   if (name === 'pi_record_stop') {
-    if (!recording) return { content: [{ type: 'text', text: JSON.stringify({ error: 'not recording' }) }], isError: true };
+    if (!recording) {
+      // the server's view can be the stale one, so the extension is still asked: it may
+      // be holding a recording that ended early and deserves an honest report
+      const probe = await send({ type: 'recordStop' }).catch(() => null);
+      const lost = probe && probe.result && probe.result.lost;
+      return { content: [{ type: 'text', text: JSON.stringify(lost
+        ? { lost: true, session: probe.result.session, framesWritten: probe.result.frames || 0,
+            why: probe.result.why || 'the recording ended early' }
+        : { error: 'not recording' }) }], isError: true };
+    }
     const r = await send({ type: 'recordStop' });
     const rec = recording; recording = null;
     // the envelope is always ok when the extension answered at all; the outcome is inside
@@ -687,6 +725,13 @@ async function callTool(name, args = {}) {
     return failed;
   }
   const result = reply.result || {};
+  // one place decides refusal for every tool: the envelope says only that the extension
+  // answered, so a look at the inside is what keeps a refusal from reading as success
+  const refusal = innerRefusal(reply);
+  if (refusal) {
+    const body = { ...result, ...refusal };
+    return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
+  }
   // anything that carries page traffic is redacted before it reaches the transcript
   if (['pi_network', 'pi_har', 'pi_console'].includes(name)) {
     if (Array.isArray(result.rows)) result.rows = result.rows.map((r) => ({ ...r, url: r.url ? redactUrl(r.url) : r.url }));
