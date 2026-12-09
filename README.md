@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**50 tools.**
+**52 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -96,6 +96,8 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_css` | Change styles in the running page, the way a devtools edit would: give a selector and the properties to set, optionally inside a max-width media query |
 | `pi_sweep` | Render the page at several widths and report, for each, whether the document scrolls sideways and which elements overflow their box and by how many pi |
 | `pi_annotate` | Screenshot the page with a labelled box drawn around each element matching a selector, then remove the boxes. Shows which element a report is about, i |
+| `pi_handoff` | Hand Pi's window to the owner for a sign-in that needs a password, a code or a captcha: raise the window, wait until the page leaves its sign-in state |
+| `pi_history` | Step back or forward through the tab's own history. Unlike a navigation this keeps the page state a filled form holds, because nothing is reloaded. |
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
@@ -176,6 +178,32 @@ Every door to a click is guarded: by selector, by role and name, and by coordina
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Bugs found by review, and fixed
+
+Two independent subagent reviews produced ten defects; every one below was reproduced or read out of the source before it was believed.
+
+| Severity | What was wrong | Fix |
+|---|---|---|
+| critical | the forwarding instance sent no token, so every proxied call failed | the proxy presents the token |
+| high | a watcher could not start on a tab that had been clicked: *"Another debugger is already attached"* | the watcher, the recorder and the screenshot all go through the one path that tracks attachments |
+| high | a second instance died instead of acting as the front end | (same change) the proxy path is the one that runs |
+| high | a closed socket left every pending call waiting out its full deadline | the close settles them immediately with an honest error |
+| high | the command deadline was 30 s while downloads wait 60 s — a file landed after being reported failed | the deadline follows the tool |
+| high | the download guard read its record before it had been restored, so a page-started download was never cancelled after a reload | the guard restores the record first |
+| medium | a submit inside a frame, by role or by coordinate, was clicked without confirmation | the tree reports which frame a node came from, and anything inside one needs confirm |
+| medium | the reset sweep ran after the record was cleared, so it could never close anything | the sweep decides first, then clears |
+| medium | the leftover-window test in the suite only looked for one url, so a window of blank tabs passed | the suite compares the window count before and after |
+| low | a window with no group at all was treated as one Pi had emptied | only a window whose every tab is ours is removed |
+
+## Two features from the same reviews
+
+| Tool | What it does |
+|---|---|
+| `pi_handoff` | raises Pi's window for a sign-in that needs a password, a code or a captcha, waits until the page leaves its sign-in state (or a selector or text appears), then puts the window back behind whatever had the screen. Requires confirm |
+| `pi_history` | steps back or forward through the tab's own history, which keeps the state a filled form holds, where a fresh navigation destroys it |
+
+Verified 2026-12-09: back reached the previous entry and forward returned (index 0 and 1 of 2); the handoff refused without confirm and, with it, raised the window and returned the page it found.
 
 ## Secrets in page data, and other edges
 

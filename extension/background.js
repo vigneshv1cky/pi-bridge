@@ -68,6 +68,8 @@ const lastInForm = new Map();   // tabId -> whether the last click landed on a f
 let lastActionAt = 0;   // when the last bridge command ran, for downloads with no tab and no referrer
 const downloadEvents = [];
 chrome.downloads.onCreated.addListener(async (item) => {
+  // a worker that has just restarted has an empty set until the mirror is read
+  await loadOpened();
   // a download started in an inactive tab carries tabId -1, so the tab is found by
   // the page that referred it: the exact page Pi has open, not merely the same site
   const ref = (() => { try { return item.referrer ? new URL(item.referrer) : null; } catch { return null; } })();
@@ -129,8 +131,11 @@ async function sweep(keep) {
     if (w.id === keep) continue;
     const tabs = w.tabs || [];
     const emptyish = tabs.length === 0 || tabs.every(t => t.url === 'about:blank' && t.active);
-    const hadPi = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length === 0;
-    if (hadPi && emptyish && w.type === 'normal' && (await chrome.windows.getAll()).length > 1) {
+    // a window holding no group at all is most likely the owner's; only a window whose
+    // tabs are all ours, and which has no group left in it, is removed
+    const noGroupLeft = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length === 0;
+    const allOurs = tabs.length > 0 && tabs.every((t) => t.id && opened.has(t.id));
+    if (noGroupLeft && allOurs && emptyish && w.type === 'normal' && (await chrome.windows.getAll()).length > 1) {
       await chrome.windows.remove(w.id).catch(() => undefined);
     }
   }
@@ -378,11 +383,13 @@ async function axMatches(target, spec) {
     walk(t2 && t2.frameTree);
     return out;
   }).catch(() => []);
+  const topFrame = (await cdp(target, 'Page.getFrameTree').catch(() => null));
+  const topId = topFrame && topFrame.frameTree && topFrame.frameTree.frame ? topFrame.frameTree.frame.id : null;
   let nodes = [];
   for (const frameId of (frames.length ? frames : [null])) {
     const got = await cdp(target, 'Accessibility.getFullAXTree', frameId ? { frameId } : {})
       .catch(() => ({ nodes: [] }));
-    nodes = nodes.concat(got.nodes || []);
+    nodes = nodes.concat((got.nodes || []).map((nd) => ({ ...nd, piFrame: frameId })));
   }
   const wantName = String(spec.name || '').toLowerCase();
   const wantRole = String(spec.role || '').toLowerCase();
@@ -394,7 +401,8 @@ async function axMatches(target, spec) {
     if (!role) continue;
     if (wantRole && !role.includes(wantRole)) continue;
     if (wantName && !name.toLowerCase().includes(wantName)) continue;
-    hits.push({ role, name: name.slice(0, 90), backendNodeId: n.backendDOMNodeId,
+    hits.push({ role, name: name.slice(0, 90), backendNodeId: n.backendDOMNodeId, frameId: n.piFrame || null,
+                inFrame: !!(n.piFrame && topId && n.piFrame !== topId),
                 disabled: !!(n.properties && n.properties.find((p) => p.name === 'disabled' && p.value && p.value.value)) });
     if (hits.length >= (spec.limit || 20)) break;
   }
@@ -509,18 +517,18 @@ async function handle(cmd) {
     case 'recordStart': {
       const id = cmd.tabId || (await lastUsedTab());
       if (recording) return { ok: false, why: 'already recording tab ' + recording.tabId };
-      const target = { tabId: id };
       // an inactive tab stops painting for the screencast after about a second, so the
       // tab is made active inside Pi's window; the window itself stays unfocused
       await chrome.tabs.update(id, { active: true }).catch(() => undefined);
-      await chrome.debugger.attach(target, '1.3');
-      await chrome.debugger.sendCommand(target, 'Page.enable');
-      await chrome.debugger.sendCommand(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
       recording = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now() };
-      await chrome.debugger.sendCommand(target, 'Page.startScreencast', {
-        format: 'jpeg', quality: cmd.quality || 70,
-        maxWidth: cmd.width || 1280, maxHeight: cmd.height || 800,
-        everyNthFrame: 1,
+      await withDebugger(id, async (target) => {
+        await cdp(target, 'Page.enable');
+        await cdp(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
+        await cdp(target, 'Page.startScreencast', {
+          format: 'jpeg', quality: cmd.quality || 70,
+          maxWidth: cmd.width || 1280, maxHeight: cmd.height || 800,
+          everyNthFrame: 1,
+        });
       });
       return { ok: true, tabId: id, session: recording.session, startedAt: recording.startedAt };
     }
@@ -554,9 +562,10 @@ async function handle(cmd) {
           if (!el) return null;
           const submits = (el.tagName === 'INPUT' && /^(submit|image)$/i.test(el.type || ''))
             || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
-          return { submits, label: (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 48), inForm: !!el.form };
+          return { submits, label: (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 48), inForm: !!el.form,
+                   inFrame: el.tagName === 'IFRAME' };
         }, [start]).catch(() => null);
-        if (under && under.submits) {
+        if (under && (under.submits || under.inFrame)) {
           return { tabId: id, refused: 'submit', what: under.label, why: 'the point is over a control that submits a form', fix: 'call again with confirm: true' };
         }
       }
@@ -605,12 +614,13 @@ async function handle(cmd) {
     case 'watch': {
       const id = cmd.tabId || (await lastUsedTab());
       if (watched) return { ok: false, why: 'already watching tab ' + watched.tabId, tabId: watched.tabId };
-      const target = { tabId: id };
-      await chrome.debugger.attach(target, '1.3');
       watched = { tabId: id, requests: [], console: [], errors: [] };
-      for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
-        await cdp(target, domain).catch(() => undefined);
-      }
+      // through withDebugger, so an attachment the click path already holds is reused
+      await withDebugger(id, async (target) => {
+        for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
+          await cdp(target, domain).catch(() => undefined);
+        }
+      });
       // watching and loading in one call: a buffer only fills from the moment it starts
       if (cmd.url) {
         await chrome.tabs.update(id, { url: cmd.url, active: true }).catch(() => undefined);
@@ -691,10 +701,11 @@ async function handle(cmd) {
       const action = cmd.action || 'click';
       if (action === 'click') {
         if (hit.disabled) return { tabId: id, ok: false, why: 'control is disabled', what: hit };
-        const inFrame = await run(id, (pt) => {
-          const el = document.elementFromPoint(pt.x, pt.y);
-          return !!(el && el.tagName === 'IFRAME');
-        }, [{ x: hit.box.x + hit.box.width / 2, y: hit.box.y + hit.box.height / 2 }]).catch(() => false);
+        if (hit.inFrame && cmd.confirm !== true) {
+          return { tabId: id, refused: 'submit', what: hit.name, where: 'inside a frame',
+                   why: 'a control inside a frame may submit, and its coordinates are not the page\'s', fix: 'call again with confirm: true' };
+        }
+        const inFrame = !!hit.inFrame;
         if (inFrame && hit.backendNodeId) {
           const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId)).catch(() => false);
           lastUsed.set(id, Date.now());
@@ -884,6 +895,58 @@ async function handle(cmd) {
       }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, ...out };
+    }
+    case 'handoff': {
+      // A sign-in needs a person at a keyboard, and Pi's window is deliberately never in
+      // front. This raises it for as long as the sign-in takes, then puts it back.
+      const id = cmd.tabId || (await lastUsedTab());
+      if (cmd.confirm !== true) {
+        return { tabId: id, refused: 'focus', why: 'this raises Pi\'s window and takes the screen', fix: 'call again with confirm: true' };
+      }
+      const win = (await chrome.tabs.get(id)).windowId;
+      await chrome.windows.update(win, { focused: true }).catch(() => undefined);
+      await chrome.tabs.update(id, { active: true }).catch(() => undefined);
+      const until = Date.now() + Math.min(cmd.timeoutMs || 120000, 600000);
+      let done = false;
+      let state = null;
+      while (Date.now() < until) {
+        state = await run(id, () => ({ url: location.href, title: document.title,
+                                       text: (document.body ? document.body.innerText : '').slice(0, 4000) })).catch(() => null);
+        const gone = cmd.until === 'leave' ? !state || !/log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title)
+          : cmd.untilText ? !!(state && state.text.includes(cmd.untilText))
+          : cmd.untilSelector ? await run(id, (sel) => document.querySelectorAll(sel).length > 0, [cmd.untilSelector]).catch(() => false)
+          : false;
+        if (gone) { done = true; break; }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      await chrome.windows.update(win, { focused: false }).catch(() => undefined);
+      return { tabId: id, done, url: state && state.url, title: state && state.title,
+               note: done ? 'the page left its sign-in state' : 'the deadline passed while still in sign-in',
+               windowInFront: false, note2: 'the window is put back behind whatever had the screen' };
+    }
+    case 'history': {
+      // a fresh navigation destroys state a filled form still holds; the tab's own history does not
+      const id = cmd.tabId || (await lastUsedTab());
+      const direction = cmd.direction === 'forward' ? 'forward' : 'back';
+      const steps = Math.max(1, Math.min(10, cmd.steps || 1));
+      const out = await withDebugger(id, async (target) => {
+        const h = await cdp(target, 'Page.getNavigationHistory');
+        const entries = h.entries || [];
+        const index = direction === 'back' ? h.currentIndex - steps : h.currentIndex + steps;
+        if (index < 0 || index >= entries.length) {
+          return { ok: false, why: 'no such history entry', index: h.currentIndex, total: entries.length };
+        }
+        await cdp(target, 'Page.navigateToHistoryEntry', { entryId: entries[index].id });
+        return { ok: true, movedTo: entries[index].url, index, total: entries.length };
+      }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      const until = Date.now() + 8000;
+      while (Date.now() < until) {
+        const t = await chrome.tabs.get(id).catch(() => null);
+        if (!t || t.status === 'complete') break;
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      lastUsed.set(id, Date.now());
+      return { tabId: id, direction, ...out, url: (await chrome.tabs.get(id).catch(() => ({}))).url };
     }
     case 'sweep': {
       // a layout that breaks only at one width is exactly what a still cannot show and a
@@ -1114,10 +1177,7 @@ async function handle(cmd) {
         if (!left.length && !groupsLeft) await chrome.windows.remove(agentWindow).catch(() => undefined);
         if (!left.length && !groupsLeft) agentWindow = undefined;
       }
-      opened.clear(); agentWindow = undefined;
-      await chrome.storage.session.remove(STORE).catch(() => undefined);
-      // sweep leftovers: only windows whose every tab is a blank page, never a window holding
-      // anything the owner might want
+      // the sweep is decided from the record, so it runs before the record is cleared
       let swept = 0;
       const all = await chrome.windows.getAll({ populate: true }).catch(() => []);
       for (const w of all) {
@@ -1126,6 +1186,8 @@ async function handle(cmd) {
         const ours = tabs.length > 0 && tabs.every((t) => opened.has(t.id));
         if (ours && !w.focused) { await chrome.windows.remove(w.id).catch(() => undefined); swept++; }
       }
+      opened.clear(); agentWindow = undefined;
+      await chrome.storage.session.remove(STORE).catch(() => undefined);
       return { strayWindowsClosed: closed, blankWindowsSwept: swept, windowsLeft: (await windowsWithPiGroup()).length };
     }
     case 'extract': {

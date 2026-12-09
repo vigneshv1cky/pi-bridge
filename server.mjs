@@ -83,7 +83,14 @@ wss.on('connection', (ws) => {
     const pending = waiting.get(msg.id);
     if (pending) { waiting.delete(msg.id); pending(msg); }
   });
-  ws.on('close', () => { if (extension === ws) extension = undefined; });
+  ws.on('close', () => {
+    if (extension === ws) extension = undefined;
+    // a closed socket leaves nobody to answer, so say so now rather than after the deadline
+    for (const [id, resolve] of waiting) {
+      waiting.delete(id);
+      resolve({ ok: false, error: 'the extension disconnected before answering' });
+    }
+  });
 });
 
 // an open socket alone does not keep an MV3 worker alive; traffic does, so ping it
@@ -93,7 +100,17 @@ setInterval(() => {
   }
 }, 12000);
 
-function send(command) {
+// a tool's own wait can exceed the default deadline, and a reply dropped after the tool
+// has already acted is the worst outcome: the caller is told it failed while it happened
+const SLOW_TOOLS = ['pi_download', 'pi_collect', 'pi_read_many', 'pi_record_stop', 'pi_gif', 'pi_har', 'pi_sweep', 'pi_audit', 'pi_record_start'];
+
+function deadlineFor(name, args) {
+  if (name === 'pi_download') return Math.max(45000, Number(args.timeout || 60000) + 15000);
+  if (SLOW_TOOLS.includes(name)) return 120000;
+  return 45000;
+}
+
+function send(command, deadline) {
   if (!extension || extension.readyState !== 1) {
     return Promise.resolve({ ok: false, error: 'Pi Bridge extension is not connected. Load it at chrome://extensions and open Chrome.' });
   }
@@ -101,7 +118,7 @@ function send(command) {
   return new Promise((resolve) => {
     waiting.set(id, resolve);
     extension.send(JSON.stringify({ id, command }));
-    setTimeout(() => { if (waiting.delete(id)) resolve({ ok: false, error: 'timeout waiting for the extension' }); }, 30000);
+    setTimeout(() => { if (waiting.delete(id)) resolve({ ok: false, error: 'timeout waiting for the extension' }); }, deadline || 45000);
   });
 }
 
@@ -234,6 +251,19 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { selector: { type: 'string' },
       label: { type: 'string', description: 'text on the box, numbered when several match' },
       limit: { type: 'number' }, tabId: { type: 'number' } }, required: ['selector'] } },
+  { name: 'pi_handoff', description: 'Hand Pi\'s window to the owner for a sign-in that needs a password, a code or a captcha: raise the window, wait until the page leaves its sign-in state (or a selector appears, or the text says so), then take the window down again. Requires confirm, because it takes the screen.',
+    inputSchema: { type: 'object', properties: {
+      until: { type: 'string', enum: ['leave'], description: 'finish when the url and title no longer look like a sign-in' },
+      untilText: { type: 'string', description: 'finish when the page shows this text' },
+      untilSelector: { type: 'string', description: 'finish when this selector exists' },
+      timeoutMs: { type: 'number', description: 'how long to wait, 120000 by default, capped at ten minutes' },
+      tabId: { type: 'number' },
+      confirm: { type: 'boolean', description: 'required: this raises the window and takes the screen' } }, required: ['confirm'] } },
+  { name: 'pi_history', description: 'Step back or forward through the tab\'s own history. Unlike a navigation this keeps the page state a filled form holds, because nothing is reloaded.',
+    inputSchema: { type: 'object', properties: {
+      direction: { type: 'string', enum: ['back', 'forward'] },
+      steps: { type: 'number', description: 'how many entries, 1 by default' },
+      tabId: { type: 'number' } }, required: ['direction'] } },
   { name: 'pi_find', description: 'Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose markup is generated at runtime, where selectors match nothing. Reports how many matched, so an ambiguous name is visible before anything is clicked.',
     inputSchema: { type: 'object', properties: {
       role: { type: 'string', description: 'button, link, textbox, checkbox, slider, menuitem, tab' },
@@ -295,7 +325,7 @@ const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
   pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
-  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
+  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_handoff: 'handoff', pi_history: 'history', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
   pi_audit: 'audit', pi_har: 'har',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
@@ -400,8 +430,9 @@ async function callTool(name, args = {}) {
   // instance owning the extension answered every action in milliseconds
   // (2026-12-08).
   if (proxyTo) {
+    // the door in front requires the token, so the proxy has to present it too
     const r = await fetch(proxyTo, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
       body: JSON.stringify({ name, args }),
     }).then((x) => x.json()).catch((e) => ({ content: [{ type: 'text', text: 'proxy failed: ' + e.message }], isError: true }));
     return r;   // the running instance already shaped the MCP result
@@ -564,7 +595,7 @@ async function callTool(name, args = {}) {
   }
   let reply;
   // the command name must win: an argument called type would otherwise become the command
-  reply = await send({ ...args, type });
+  reply = await send({ ...args, type }, deadlineFor(name, args));
   if (name === 'pi_saved_groups' && reply.ok && reply.result) {
     for (const g of reply.result.found || []) seenGroupIds.add(g.id);
   }

@@ -54,6 +54,7 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 
 const frame = `<!doctype html><html><body>
 <button onclick="this.textContent='clicked inside'">Inside the frame</button>
+<form method="get" action="/thanks.html"><input name="f"><input type="submit" value="Frame submit"></form>
 </body></html>`;
 
 const server = http.createServer((req, res) => {
@@ -70,6 +71,7 @@ await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const base = `http://127.0.0.1:${PORT}/`;
 
 const status = await call('pi_status');
+const windowsBefore = ((await call('pi_inventory')).raw.windows || []).length;
 if (!status.raw || !status.raw.connected) {
   console.log('the bridge is not connected: start it and load the extension first');
   server.close(); process.exit(2);
@@ -135,6 +137,16 @@ check('interception: the request failed', /fetch failed/.test(tabTitle), 'title=
 await call('pi_intercept', { clear: true });
 await call('pi_unwatch');
 
+// 9b: a submit inside a frame is still a submit, by role and by coordinate
+await call('pi_navigate', { url: base + '?frame=1' });
+await new Promise((res) => setTimeout(res, 400));
+r = await call('pi_act', { role: 'button', name: 'Frame submit', action: 'click' });
+check('frame submit by role: refused', r.isError && r.raw.refused === 'submit', r.text);
+const frameBox = await call('pi_style', { selector: 'iframe' });
+const fb = frameBox.raw.nodes && frameBox.raw.nodes[0] && frameBox.raw.nodes[0].box;
+r = await call('pi_pointer', { action: 'click', x: fb ? fb.x + fb.w / 2 : 0, y: fb ? fb.y + fb.h / 2 : 0 });
+check('coordinate over a frame: refused', r.isError && r.raw.refused === 'submit', r.text);
+
 // 10b: a secret file cannot leave, and a local file cannot be opened
 r = await call('pi_upload', { selector: 'input[type=file]', files: ['/etc/hosts'], confirm: true });
 check('upload outside the roots: refused', r.isError && r.raw.refused === 'upload', r.text);
@@ -143,6 +155,17 @@ r = await call('pi_upload', { selector: 'input[type=file]', files: [ssh], confir
 check('upload of a key path: refused', r.isError && r.raw.refused === 'upload', r.text);
 r = await call('pi_navigate', { url: 'file:///etc/hosts' });
 check('file:// navigation: refused', r.isError && r.raw.refused === 'navigate', r.text);
+
+// 10d: history keeps the tab, and the handoff cannot take the screen by accident
+await call('pi_navigate', { url: base + '?h1=1' });
+await call('pi_click', { selector: 'a[href="/thanks.html"]' });
+await new Promise((res) => setTimeout(res, 500));
+r = await call('pi_history', { direction: 'back' });
+check('history: back reaches the previous entry', r.raw.ok === true && r.raw.index === 0, r.text);
+r = await call('pi_history', { direction: 'forward' });
+check('history: forward returns', r.raw.ok === true && r.raw.index === 1, r.text);
+r = await call('pi_handoff', {});
+check('handoff without confirm: refused', r.isError && r.raw.refused === 'focus', r.text);
 
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });
@@ -159,8 +182,9 @@ await call('pi_unwatch');
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');
 const left = await call('pi_inventory');
-const piWindows = ((left.raw && left.raw.windows) || []).filter((w) => (w.urls || []).some((u) => /^http:\/\/127\.0\.0\.1:8931/.test(u)));
-check('the suite leaves no window behind', piWindows.length === 0, JSON.stringify(piWindows.map((w) => w.id)));
+const windowsAfter = ((left.raw && left.raw.windows) || []).length;
+check('the suite leaves no window behind', windowsAfter <= windowsBefore,
+  'before ' + windowsBefore + ', after ' + windowsAfter);
 
 const failed = results.filter((x) => !x.ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);
