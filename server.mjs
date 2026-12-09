@@ -356,7 +356,7 @@ const UPLOAD_ROOTS = [os.tmpdir(), path.join(os.homedir(), '.pi-bridge', 'upload
   .concat(String(process.env.PI_BRIDGE_UPLOAD_ROOTS || '').split(':').filter(Boolean))
   .map((p) => path.resolve(p));
 const SECRET_PATH = [/(^|\/)\.ssh(\/|$)/, /(^|\/)\.aws(\/|$)/, /(^|\/)\.gnupg(\/|$)/, /(^|\/)\.config(\/|$)/,
-  /(^|\/)\.netrc$/, /(^|\/)\.env(\.|$)/, /(^|\/)id_(rsa|ed25519|ecdsa|dsa)$/, /\.(pem|key|p12|pfx)$/i];
+  /(^|\/)\.netrc$/, /(^|\/)\.env(rc)?(\.[^/]*)?$/i, /(^|\/)id_[a-z0-9_]+$/i, /\.(pem|key|p12|pfx)$/i];
 
 function uploadRefusal(files) {
   for (const raw of files) {
@@ -465,10 +465,32 @@ function innerRefusal(r) {
   return null;
 }
 
+// a documented root that does not exist is a root that refuses everything
+try { fs.mkdirSync(path.join(os.homedir(), '.pi-bridge', 'uploads'), { recursive: true, mode: 0o700 }); } catch { /* best effort */ }
+
 const STARTED = Date.now();
 const seenGroupIds = new Set();
 
 async function callTool(name, args = {}) {
+  // the journal wraps the whole call: seven tools are answered in this process and used to
+  // return before it, so a key did nothing for exactly the calls with no side effect
+  const key = args.idempotencyKey ? name + '|' + String(args.idempotencyKey) : null;
+  if (key) {
+    const kept = journalGet(key);
+    if (kept) {
+      const age = Date.now() - ((journal.get(key) || {}).at || Date.now());
+      const body = kept.content.map((c) => (c.type === 'text'
+        ? { ...c, text: JSON.stringify({ ...(safeParse(c.text) || { text: c.text }), replayed: true, replayAgeMs: age }) }
+        : { ...c }));
+      return { ...kept, content: body };
+    }
+  }
+  const out = await callToolInner(name, args);
+  if (key) journalPut(key, out);
+  return out;
+}
+
+async function callToolInner(name, args = {}) {
   const type = COMMAND[name];
   const HANDLED_HERE = ['pi_status', 'pi_record_start', 'pi_record_stop', 'pi_frame', 'pi_gif',
                         'pi_snapshot', 'pi_diff'];
@@ -700,18 +722,6 @@ async function callTool(name, args = {}) {
     const bad = (args.ids || []).filter((id) => !seenGroupIds.has(id));
     if (bad.length) return { content: [{ type: 'text', text: `refused, not from a listing: ${bad.join(', ')}` }], isError: true };
   }
-  const key = args.idempotencyKey ? name + '|' + String(args.idempotencyKey) : null;
-  if (key) {
-    const kept = journalGet(key);
-    if (kept) {
-      // a replay must not look like a fresh attempt: say so, and how old it is
-      const age = Date.now() - ((journal.get(key) || {}).at || Date.now());
-      const body = kept.content.map((c) => (c.type === 'text'
-        ? { ...c, text: JSON.stringify({ ...(safeParse(c.text) || { text: c.text }), replayed: true, replayAgeMs: age }) }
-        : { ...c }));
-      return { ...kept, content: body };
-    }
-  }
   let reply;
   // the command name must win: an argument called type would otherwise become the command
   reply = await send({ ...args, type }, deadlineFor(name, args));
@@ -720,9 +730,7 @@ async function callTool(name, args = {}) {
   }
   if (!reply.ok) {
     // a failure still happened: journalling it is what stops a retry performing it twice
-    const failed = { content: [{ type: 'text', text: reply.error || 'failed' }], isError: true };
-    if (key) journalPut(key, failed);
-    return failed;
+    return { content: [{ type: 'text', text: reply.error || 'failed' }], isError: true };
   }
   const result = reply.result || {};
   // one place decides refusal for every tool: the envelope says only that the extension
@@ -788,7 +796,6 @@ async function callTool(name, args = {}) {
   }
   const out = { content: [{ type: 'text', text: JSON.stringify(payload) }] };
   if (payload.refused) out.isError = true;
-  if (key) journalPut(key, out);
   return out;
 }
 

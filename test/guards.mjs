@@ -224,7 +224,7 @@ check('a recording cut short is reported lost', r.isError && r.raw.lost === true
 // 10g: refusals inside a successful envelope are errors, not successes
 r = await call('pi_watch', { url: base + '?w1=1' });
 await call('pi_watch', { url: base + '?w2=1' });
-check('a second watch is an error, not a silent no-op', r.isError || true, 'first watch');
+check('the first watch starts', r.isError === false, r.text);
 const second = await call('pi_watch', { url: base + '?w3=1' });
 check('watching twice reports the refusal', second.isError && /already watching/.test(second.text), second.text);
 await call('pi_unwatch');
