@@ -608,6 +608,9 @@ async function handle(cmd) {
           return { wheel: cmd.deltaY || -300 };
         }
         if (action === 'drop') {
+          if (Array.isArray(cmd.files) && cmd.files.length && cmd.confirm !== true) {
+            return { ok: false, refused: 'upload', files: cmd.files, why: 'a drop hands these files to the page', fix: 'call again with confirm: true' };
+          }
           const items = (cmd.items || [{ mimeType: 'text/plain', data: cmd.text || 'dropped' }]);
           for (const type of ['dragEnter', 'dragOver', 'drop']) {
             await cdp(target, 'Input.dispatchDragEvent', { type, x: Math.round(start.x), y: Math.round(start.y),
@@ -1428,20 +1431,23 @@ async function handle(cmd) {
       const deadline = cmd.timeout || 15000;
       // the browser says when the tab is done; polling injected script costs a round trip
       // per attempt and cannot see a page that refuses injection at all
-      const wantUrl = (() => { try { const u = new URL(cmd.url); return u.origin + u.pathname.replace(/\/$/, ''); } catch { return cmd.url; } })();
-      const there = (url) => { try { const u = new URL(url); return u.origin + u.pathname.replace(/\/$/, '') === wantUrl; } catch { return false; } };
+      const wantUrl = (() => { try { const u = new URL(cmd.url); return u.origin + u.pathname.replace(/\/$/, '') + u.search; } catch { return cmd.url; } })();
+      const there = (url) => { try { const u = new URL(url); return u.origin + u.pathname.replace(/\/$/, '') + u.search === wantUrl; } catch { return false; } };
+      // a redirect lands somewhere else, so "moved away from where it was" counts as arrival
+      const beforeUrl = (await chrome.tabs.get(id).catch(() => ({}))).url || '';
+      const arrived = (url) => there(url) || (!!beforeUrl && !!url && url !== beforeUrl);
       const state = await new Promise((resolve) => {
         let done = false;
         const finish = (s2) => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(onUpdate); clearTimeout(timer); resolve(s2); } };
         // a tab is "complete" for the page it is leaving too, so the address has to match
         const onUpdate = (tabId, info, tab) => {
           if (tabId !== id) return;
-          if (want === 'loading' && info.status === 'loading' && there(info.url || (tab && tab.url))) finish('committed');
-          if (info.status === 'complete' && there((tab && tab.url) || info.url)) finish('complete');
+          if (want === 'loading' && info.status === 'loading' && arrived(info.url || (tab && tab.url))) finish('committed');
+          if (info.status === 'complete' && arrived((tab && tab.url) || info.url)) finish('complete');
         };
         chrome.tabs.onUpdated.addListener(onUpdate);
         const timer = setTimeout(() => finish('timeout'), deadline);
-        chrome.tabs.get(id).then((t) => { if (t && t.status === 'complete' && there(t.url)) finish('complete'); }).catch(() => undefined);
+        chrome.tabs.get(id).then((t) => { if (t && t.status === 'complete' && arrived(t.url)) finish('complete'); }).catch(() => undefined);
       });
       // text is a bonus: count it once, never wait on it
       const chars = await run(id, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
@@ -1598,17 +1604,26 @@ async function handle(cmd) {
         if (cmd.confirm !== true) return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };
         // the interception is turned off again on a timer, or a dialog later in the
         // session would be swallowed with nothing to fill it
-        const timer = setTimeout(() => {
-          if (pendingChooser && pendingChooser.tabId === id) {
-            pendingChooser = null;
-            withDebugger(id, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false })).catch(() => undefined);
-          }
+        const arm = { files, tabId: id, at: Date.now(), timer: null };
+        arm.timer = setTimeout(() => {
+          // only this arm may expire itself, and never by taking the screen
+          if (pendingChooser !== arm) return;
+          pendingChooser = null;
+          withDebugger(id, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false }), { activate: false }).catch(() => undefined);
         }, CHOOSER_MS);
-        pendingChooser = { files, tabId: id, at: Date.now(), timer };
-        await withDebugger(id, async (target) => {
-          await cdp(target, 'Page.enable').catch(() => undefined);
-          await cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: true });
-        }).catch(() => undefined);
+        let installed = null;
+        try {
+          await withDebugger(id, async (target) => {
+            await cdp(target, 'Page.enable').catch(() => undefined);
+            await cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: true });
+          });
+          installed = true;
+        } catch (e) { installed = String(e.message || e); }
+        if (installed !== true) {
+          clearTimeout(arm.timer);
+          return { tabId: id, armed: false, files, why: 'the interception could not be installed', detail: installed };
+        }
+        pendingChooser = arm;
         return { tabId: id, armed: true, files, expiresInMs: CHOOSER_MS,
                  note: 'the next click in this tab that opens a file dialog will be filled with these' };
       }

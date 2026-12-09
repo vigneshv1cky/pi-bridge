@@ -81,7 +81,8 @@ wss.on('connection', (ws) => {
     if (msg.hello) return;
     if (msg.event === 'frame') { keepFrame(msg); return; }
     const pending = waiting.get(msg.id);
-    if (pending) { waiting.delete(msg.id); pending.resolve(msg); }
+    // the same symmetry as the close path: only the socket that asked may answer
+    if (pending && pending.socket === ws) { waiting.delete(msg.id); pending.resolve(msg); }
   });
   ws.on('close', () => {
     if (extension === ws) extension = undefined;
@@ -285,7 +286,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
   { name: 'pi_diff', description: 'Compare the page with a snapshot: the lines that appeared and the lines that vanished. Verification instead of re-reading and hoping.',
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
-  { name: 'pi_pointer', description: 'Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and anything a page draws instead of marking up. A drag presses, moves across steps with a duration, then releases, which is what a page samples.',
+  { name: 'pi_pointer', description: 'Act on a point rather than an element: click, move, press, release, wheel, drag in steps, or drop with a DataTransfer. For canvases, maps, sliders and anything a page draws instead of marking up. A drop that carries files hands them to the page, so it passes the upload screen and needs confirm.',
     inputSchema: { type: 'object', properties: {
       action: { type: 'string', enum: ['click', 'move', 'down', 'up', 'drag', 'drop', 'wheel'] },
       items: { type: 'array', description: 'for drop: [{mimeType, data}] put into the DataTransfer',
@@ -426,7 +427,9 @@ function redactUrl(url) {
 // ---- A: a retry must not repeat the action --------------------------------------
 // A dropped socket invites a retry, and nothing downstream can tell a retry from a
 // second intent. A caller that supplies idempotencyKey gets the first reply again.
-const journal = new Map();   // key -> { at, reply }
+const journal = new Map();   // key -> { at, ok, reply }
+
+function safeParse(text) { try { return JSON.parse(text); } catch { return null; } }
 const JOURNAL_MS = 5 * 60 * 1000;
 
 function journalGet(key) {
@@ -437,8 +440,13 @@ function journalGet(key) {
 }
 
 function journalPut(key, reply) {
-  journal.set(key, { at: Date.now(), reply });
-  if (journal.size > 64) journal.delete(journal.keys().next().value);
+  journal.set(key, { at: Date.now(), ok: !reply.isError, reply });
+  if (journal.size <= 64) return;
+  // a failure is cheaper to lose than the record of an action that already happened
+  const now = Date.now();
+  for (const [k, v] of journal) { if (now - v.at > JOURNAL_MS) { journal.delete(k); return; } }
+  for (const [k, v] of journal) { if (!v.ok) { journal.delete(k); return; } }
+  journal.delete(journal.keys().next().value);
 }
 
 const STARTED = Date.now();
@@ -635,7 +643,14 @@ async function callTool(name, args = {}) {
   const key = args.idempotencyKey ? name + '|' + String(args.idempotencyKey) : null;
   if (key) {
     const kept = journalGet(key);
-    if (kept) return { ...kept, content: kept.content.map((c) => ({ ...c })) };
+    if (kept) {
+      // a replay must not look like a fresh attempt: say so, and how old it is
+      const age = Date.now() - ((journal.get(key) || {}).at || Date.now());
+      const body = kept.content.map((c) => (c.type === 'text'
+        ? { ...c, text: JSON.stringify({ ...(safeParse(c.text) || { text: c.text }), replayed: true, replayAgeMs: age }) }
+        : { ...c }));
+      return { ...kept, content: body };
+    }
   }
   let reply;
   // the command name must win: an argument called type would otherwise become the command

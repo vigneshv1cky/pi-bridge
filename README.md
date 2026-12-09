@@ -103,7 +103,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
 | `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
 | `pi_diff` | Compare the page with a snapshot: the lines that appeared and the lines that vanished. Verification instead of re-reading and hoping. |
-| `pi_pointer` | Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and |
+| `pi_pointer` | Act on a point rather than an element: click, move, press, release, wheel, drag in steps, or drop with a DataTransfer. For canvases, maps, sliders and |
 | `pi_watch` | Start recording a page's network requests, console output and errors, and keep them until pi_unwatch. Pass a url to load it with the recording already |
 | `pi_unwatch` | Stop the network and console recording. |
 | `pi_network` | What the watched page fetched: method, url, status, mime, and failed requests with their error. Filter by regex, or by request or response. |
@@ -168,6 +168,15 @@ Two of these were critical and both were mine, written an hour earlier.
 | high | an armed file chooser had no tab, no expiry and no outcome: it stayed live and could fill a dialog the owner opened himself | it belongs to one tab, expires in a minute, disarms itself, and `pi_upload {status: true}` reports what it did |
 | medium | readiness stopped checking the address, so a tab could report complete for the page it was leaving | the address must match before complete counts |
 | medium | pagination released when the first row's text changed, which a spinner does | the signature is the row count and the first row's text |
+
+A third pass over those fixes found four more, all now closed:
+
+| Severity | What was wrong | Fix |
+|---|---|---|
+| high | readiness compared the address literally, so **every redirect** ran the full deadline and then reported timeout on a page that had loaded | arrival is "the address asked for, or a different address than the one it left" |
+| high | journalled failures evicted journalled successes, re-opening double execution; a replayed reply was indistinguishable from a fresh one | eviction takes expired entries first, then failures, then the oldest; a replay carries `replayed` and its age |
+| medium | a second arm in the same tab was killed by the first arm's timer, and expiry raised the tab to the front | the timer belongs to its own arm, and expiry never activates a tab |
+| medium | arming reported success even when the interception was never installed | the install is verified, and a failure is reported instead |
 
 ## Retries, choosers, bodies and real drags
 
