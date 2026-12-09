@@ -159,6 +159,21 @@ Recordings and their frames are written under `$TMPDIR/pi-record`, in folders cr
 
 Data requests get sixty body slots and everything else twelve, because a page of images should not crowd out the JSON worth reading. The last fifty data bodies are mirrored with the watcher, so a restored watcher can still answer.
 
+## Typing into apps that do not have inputs
+
+`pi_type` normally takes a selector. Omit it — or pass `into: "focused"` — and the text is inserted into whatever holds the caret, through the browser's insert-text path rather than one key event per character.
+
+That matters for the two apps this was built against, measured 2026-12-09:
+
+| App | Click | Insert text | Read back |
+|---|---|---|---|
+| Google Sheets | a cell, by coordinate | **worked**, a whole string in one call | not through text or the tree: the grid is a canvas, so `pi_eval` or the formula bar |
+| Google Docs | the body | **worked**, a 64-character paragraph in one call | same: no text, no cells in the tree |
+
+Both are driveable and neither is readable through the ordinary tools. Sheets also needs its Gemini promo dismissed first (a button by role and name) before a cell click lands.
+
+A latent bug fell out of this: key events sent the character on both the key-down and the character event, so every keystroke inserted twice — `Hello` arrived as `HHeelllloo`, and `B2` in the name box as `BB22`. The character is now sent once, verified on a plain input where one press yields exactly one `a`.
+
 ## Running JavaScript
 
 `pi_eval` runs one expression in the page and returns its value. The world it runs in is the whole question:

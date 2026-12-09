@@ -157,11 +157,13 @@ const TOOLS = [
       required: ['startUrl', 'container', 'fields'] } },
   { name: 'pi_type', description: 'Type into a field and optionally submit the form. Fires the input and change events a real keystroke would, so frameworks notice.',
     inputSchema: { type: 'object', properties: {
-      selector: { type: 'string' }, text: { type: 'string' }, submit: { type: 'boolean' },
+      selector: { type: 'string', description: 'omit it, or pass "focused", to insert into whatever holds the caret — for canvas grids and rich editors' },
+      into: { type: 'string', enum: ['focused'], description: 'insert into the focused element instead of a selector' },
+      text: { type: 'string' }, submit: { type: 'boolean' },
       confirm: { type: 'boolean', description: 'required to submit a form, upload a file or write a download; without it the call is refused rather than performed' },
       trusted: { type: 'boolean', description: 'send the keys through the debugger so sites cannot tell them from the owner\'s; on by default when submit is set' },
       tabId: { type: 'number' } },
-      required: ['selector'] } },
+      required: [] } },
   { name: 'pi_upload', description: 'Set files on a file input by path. Only the browser can do this; a script cannot. Refused without confirm, because a file leaves the machine.',
     inputSchema: { type: 'object', properties: {
       arm: { type: 'boolean', description: 'wait for the next file dialog to open, then fill it: for inputs created on click or inside a frame' },

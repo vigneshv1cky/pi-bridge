@@ -76,6 +76,8 @@ const base = `http://127.0.0.1:${PORT}/`;
 
 const status = await call('pi_status');
 const windowsBefore = ((await call('pi_inventory')).raw.windows || []).length;
+// a watch left behind by anything earlier would make the watch assertions lie
+await call('pi_unwatch');
 if (!status.raw || !status.raw.connected) {
   console.log('the bridge is not connected: start it and load the extension first');
   server.close(); process.exit(2);

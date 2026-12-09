@@ -558,7 +558,16 @@ async function withDebugger(tabId, fn, opts = {}) {
   // A move alone needs none of it, so it does not pay for it.
   if (opts.activate !== false) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab && !tab.active) await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+    if (tab && !tab.active) {
+      await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+      // wait for the activation to land: a menu or dialog opened in a tab that is still
+      // becoming front is not yet in the tree the next probe reads
+      for (let i = 0; i < 10; i++) {
+        const now = await chrome.tabs.get(tabId).catch(() => null);
+        if (now && now.active) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    }
   }
   if (!attachedTabs.has(tabId)) {
     try { await chrome.debugger.attach(target, '1.3'); }
@@ -1741,6 +1750,31 @@ async function handle(cmd) {
     }
     case 'type': {
       const id = cmd.tabId || (await lastUsedTab());
+      // no selector, or "focused": insert the text into whatever holds the caret. Canvas
+      // grids and rich editors expose nothing a selector can address, and one insertion is
+      // both faster and free of the per-key duplication of key events.
+      if (!cmd.selector || cmd.selector === 'focused' || cmd.into === 'focused') {
+        if (cmd.submit) {
+          const na = await needArm('submit', id, 'typing that submits');
+          if (na) return { tabId: id, ...na };
+          if (cmd.confirm !== true) return { tabId: id, refused: 'submit', why: 'this call would submit the form under the caret', fix: 'call again with confirm: true' };
+        }
+        const out = await withDebugger(id, async (target) => {
+          await cdp(target, 'Input.insertText', { text: String(cmd.text || '') });
+          if (cmd.submit) {
+            await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+            await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+          }
+          const seen = await run(id, () => {
+            const el = document.activeElement;
+            const v = el && (el.value !== undefined ? el.value : el.innerText || el.textContent);
+            return { tag: el ? el.tagName.toLowerCase() : null, length: v ? String(v).length : 0 };
+          }).catch(() => null);
+          return { ok: true, trusted: true, inserted: String(cmd.text || '').length, focused: seen };
+        }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+        lastUsed.set(id, Date.now());
+        return { tabId: id, ...out };
+      }
       if (cmd.submit && cmd.confirm !== true) {
         return { tabId: id, refused: 'submit', why: 'this call would submit the form', fix: 'call again with confirm: true' };
       }
@@ -1802,8 +1836,11 @@ async function handle(cmd) {
                        nativeVirtualKeyCode: cmd.code || 0, modifiers: mods };
         // a swallowed dispatch used to be reported as a trusted press
         const sent = await withDebugger(id, async (target) => {
-          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: cmd.text });
-          if (cmd.text) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text });
+          // the character belongs to the char event alone: sending it on keyDown as well
+          // inserts every keystroke twice in a rich editor, which showed up as "HHeelllloo"
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base,
+            text: cmd.text ? undefined : undefined, unmodifiedText: undefined });
+          if (cmd.text) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text, unmodifiedText: cmd.text });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
         }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
