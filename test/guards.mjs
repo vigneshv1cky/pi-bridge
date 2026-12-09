@@ -8,12 +8,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 const DOOR = process.env.PI_BRIDGE_HTTP_PORT || 8792;
+const TOKEN = process.env.PI_BRIDGE_TOKEN
+  || fs.readFileSync(path.join(os.homedir(), '.pi-bridge', 'token'), 'utf8').trim();
 const PORT = 8931;
 const results = [];
 
 async function call(name, args = {}) {
   const r = await fetch(`http://127.0.0.1:${DOOR}/call`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
     body: JSON.stringify({ name, args }),
   });
   const json = await r.json();

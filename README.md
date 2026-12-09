@@ -332,6 +332,34 @@ The one real cost is the first action on a tab, which pays for the attachment an
 
 ## Security
 
+**The socket** binds to loopback and requires the per-install token as a WebSocket subprotocol.
+
+**The HTTP door** used to take any POST. That was worse than it sounds: `text/plain` is a simple request, so a page could post a command with no preflight and no CORS approval, and the command would run — navigation, clicks, even submits, since `confirm: true` is a flag and not a secret. Four checks now stand in front of it, each closing a different way in:
+
+| Check | What it stops | Answer |
+|---|---|---|
+| an `Origin` or `Referer` header is present | every request made by a page; a shell sends neither | 403 |
+| `Host` must be `127.0.0.1:PORT`, `localhost:PORT` or `[::1]:PORT` | DNS rebinding, where a hostile name resolves to loopback but still sends its own Host | 403 |
+| `content-type` must be `application/json` | the simple requests a page can send without a preflight | 415 |
+| `x-pi-token` (or `?token=`) must match the install token | a local process that has not read `~/.pi-bridge/token` | 401 |
+| `OPTIONS` | a preflight, since none is ever granted | 405 |
+
+Verified 2026-12-09 with curl:
+
+```
+no token 401 · wrong token 401 · page Origin 403 · text/plain 415 · rebound Host 403 · OPTIONS 405 · correct token 200
+```
+
+Calling it from a shell now needs the header:
+
+```
+curl -s -X POST http://127.0.0.1:8792/call -H 'content-type: application/json' -H "x-pi-token: $(cat ~/.pi-bridge/token)" -d '{"name":"pi_status","args":{}}'
+```
+
+The MCP stdio path is unaffected: it never opens the door.
+
+## Security, of the socket itself
+
 The socket binds to loopback and requires a shared token, sent as a WebSocket subprotocol. It is obfuscation rather than real authentication: any process on this machine that reads the source can present the same token. The token exists so an accidental connection fails, not so a determined local process is stopped.
 
 Rotate it by editing `TOKEN` in `extension/background.js` and `DEFAULT_TOKEN` in `server.mjs`, then reload the extension.

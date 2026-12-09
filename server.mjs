@@ -528,10 +528,25 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
 if (process.env.PI_BRIDGE_HTTP === '1') {
   const http = await import('node:http');
   const HTTP_PORT = Number(process.env.PI_BRIDGE_HTTP_PORT || 8792);
+  const HOSTS = new Set([`127.0.0.1:${HTTP_PORT}`, `localhost:${HTTP_PORT}`, `[::1]:${HTTP_PORT}`]);
   http.createServer(async (req, res) => {
-    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    const deny = (code, why) => res.writeHead(code, { 'content-type': 'text/plain' }).end(why);
+    // A page can POST here without a preflight: text/plain is a simple request, so no
+    // CORS approval is ever asked for and the action would simply happen. Four checks
+    // stand in front of that, and each closes a different way in.
+    if (req.method === 'OPTIONS') return deny(405, 'no preflight is offered');
+    if (req.method !== 'POST') return deny(405, 'POST only');
+    // 1. a browser request carries an Origin (and a Referer); a shell does not
+    if (req.headers.origin || req.headers.referer) return deny(403, 'requests from a page are refused');
+    // 2. DNS rebinding: a hostile name resolving to 127.0.0.1 still sends its own Host
+    if (!HOSTS.has(String(req.headers.host || ''))) return deny(403, 'unexpected host');
+    // 3. JSON only, which a cross-origin page cannot send without a preflight
+    if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return deny(415, 'content-type must be application/json');
+    // 4. the same per-install token the extension uses
+    const presented = String(req.headers['x-pi-token'] || (() => { try { return new URL(req.url, 'http://x').searchParams.get('token'); } catch { return ''; } })() || '');
+    if (presented !== TOKEN) return deny(401, 'token required: send x-pi-token, or ?token=');
     let body = '';
-    req.on('data', (c) => { body += c; });
+    req.on('data', (c) => { body += c; if (body.length > 1_000_000) req.destroy(); });
     req.on('end', async () => {
       try {
         const { name, args } = JSON.parse(body || '{}');
