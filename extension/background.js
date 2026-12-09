@@ -29,35 +29,6 @@ const log = (...a) => console.log('[pi-bridge]', ...a);
 
 const STORE = 'agentWindow';
 
-// ---- arms: the one boundary that does not depend on the model's judgement -------
-// An arm is created only from the toolbar popup, which the bridge cannot open or drive.
-// Read here from session storage; nothing in the protocol can create one.
-const ARM_STORE = 'piArms';
-const ARM_KINDS = ['submit', 'upload', 'download', 'eval'];
-
-async function armsNow() {
-  const kept = (await chrome.storage.session.get(ARM_STORE).catch(() => ({})))[ARM_STORE];
-  const now = Date.now();
-  return (kept || []).filter((a) => a && a.expiresAt > now);
-}
-
-async function armFor(kind, tabId) {
-  const arms = await armsNow();
-  return arms.find((a) => a.actions.includes(kind) && (a.tabId === null || a.tabId === tabId)) || null;
-}
-
-async function armSummary() {
-  return (await armsNow()).map((a) => ({ actions: a.actions, tabId: a.tabId, expiresInMs: a.expiresAt - Date.now() }));
-}
-
-async function needArm(kind, tabId, what) {
-  const arm = await armFor(kind, tabId);
-  if (arm) return null;
-  return { refused: kind === 'submit' ? 'submit' : kind, needsArm: true, what,
-    why: 'this action can cost something, and a confirmation from the agent is not a decision by the owner',
-    fix: 'open the Pi Bridge toolbar popup, tick ' + kind + ', and press Arm; the arm is scoped to a tab and expires' };
-}
-
 // ---- what a page is allowed to tell the agent --------------------------------
 // Everything a page supplies is data. Instructions can be hidden where no reader
 // looks — display:none, 0-pixel boxes, text the same colour as its background —
@@ -744,12 +715,8 @@ async function handle(cmd) {
           return { wheel: cmd.deltaY || -300 };
         }
         if (action === 'drop') {
-          if (Array.isArray(cmd.files) && cmd.files.length) {
-            const na = await needArm('upload', id, cmd.files.join(', '));
-            if (na) return { tabId: id, ok: false, ...na };
-            if (cmd.confirm !== true) {
-              return { ok: false, refused: 'upload', files: cmd.files, why: 'a drop hands these files to the page', fix: 'call again with confirm: true' };
-            }
+          if (Array.isArray(cmd.files) && cmd.files.length && cmd.confirm !== true) {
+            return { ok: false, refused: 'upload', files: cmd.files, why: 'a drop hands these files to the page', fix: 'call again with confirm: true' };
           }
           const items = (cmd.items || [{ mimeType: 'text/plain', data: cmd.text || 'dropped' }]);
           for (const type of ['dragEnter', 'dragOver', 'drop']) {
@@ -901,10 +868,6 @@ async function handle(cmd) {
           // the frame answers for itself: a plain button is clicked without a ceremony, a
           // submit still needs the yes
           const facts = await withDebugger(id, (target) => frameControl(target, hit.backendNodeId)).catch(() => null);
-          if (facts && (facts.submits || facts.inForm)) {
-            const na = await needArm('submit', id, facts.label || hit.name);
-            if (na) return { tabId: id, ...na };
-          }
           if (facts && (facts.submits || facts.inForm) && cmd.confirm !== true) {
             return { tabId: id, refused: 'submit', what: facts.label || hit.name, where: 'inside a frame',
                      why: 'this control submits a form', fix: 'call again with confirm: true' };
@@ -957,10 +920,6 @@ async function handle(cmd) {
       // functions. The main world runs with the page's authority and needs a yes.
       const id = cmd.tabId || (await lastUsedTab());
       const world = cmd.world === 'main' ? 'main' : 'isolated';
-      if (world === 'main') {
-        const na = await needArm('eval', id, 'main world expression');
-        if (na) return { tabId: id, ...na };
-      }
       if (world === 'main' && cmd.confirm !== true) {
         return { tabId: id, refused: 'eval', why: 'the main world runs with the page\'s own authority — cookies, fetch, storage', fix: 'call again with confirm: true, or use the isolated world' };
       }
@@ -1002,10 +961,6 @@ async function handle(cmd) {
       });
       lastUsed.set(id, Date.now());
       return { tabId: id, ...out };
-    }
-    case 'armStatus': {
-      return { arms: await armSummary(), kinds: ARM_KINDS,
-               note: 'arms are created in the toolbar popup, which the bridge cannot open' };
     }
     case 'metrics': {
       const id = cmd.tabId || (await lastUsedTab());
@@ -1783,10 +1738,8 @@ async function handle(cmd) {
     }
     case 'type': {
       const id = cmd.tabId || (await lastUsedTab());
-      if (cmd.submit) {
-        const na = await needArm('submit', id, cmd.selector);
-        if (na) return { tabId: id, ...na };
-        if (cmd.confirm !== true) return { tabId: id, refused: 'submit', why: 'this call would submit the form', fix: 'call again with confirm: true' };
+      if (cmd.submit && cmd.confirm !== true) {
+        return { tabId: id, refused: 'submit', why: 'this call would submit the form', fix: 'call again with confirm: true' };
       }
       if (cmd.trusted !== false && (cmd.submit || cmd.trusted)) {
         const rect = await run(id, (spec) => {
@@ -1838,11 +1791,7 @@ async function handle(cmd) {
           const a = document.activeElement;
           return !!(a && (a.form || (a.closest && a.closest('form'))));
         }).catch(() => false);
-        if (inForm) {
-          const na = await needArm('submit', id, 'Enter in a form');
-          if (na) return { tabId: id, ...na };
-          return { tabId: id, refused: 'submit', why: 'this key submits the form under the caret', fix: 'call again with confirm: true' };
-        }
+        if (inForm) return { tabId: id, refused: 'submit', why: 'this key submits the form under the caret', fix: 'call again with confirm: true' };
       }
       if (cmd.trusted !== false) {
         const mods = (cmd.modifiers || []).reduce((a, m) => a | ({ alt: 1, ctrl: 2, meta: 4, shift: 8 }[m] || 0), 0);
@@ -1880,8 +1829,6 @@ async function handle(cmd) {
       }
       // a chooser that only exists after a click cannot be found by selector: arm the
       // interception and let the dialog report the node to fill
-      const upArm = await needArm('upload', id, files.join(', '));
-      if (upArm) return { tabId: id, ...upArm };
       if (cmd.arm === true) {
         if (cmd.confirm !== true) return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };
         // the interception is turned off again on a timer, or a dialog later in the
@@ -1924,10 +1871,6 @@ async function handle(cmd) {
       return { tabId: id, ...res };
     }
     case 'download': {
-      {
-        const na = await needArm('download', cmd.tabId || null, String(cmd.url || '').slice(0, 80));
-        if (na) return { tabId: cmd.tabId, ...na };
-      }
       if (cmd.confirm !== true) {
         return { refused: 'download', url: String(cmd.url || '').slice(0, 160), why: 'this writes a file to disk', fix: 'call again with confirm: true' };
       }
@@ -2100,10 +2043,8 @@ async function handle(cmd) {
         }
         if (hit.matched !== 1) return { tabId: id, ...hit };
         lastInForm.set(id, !!hit.inForm);
-        if (hit.submits) {
-          const na = await needArm('submit', id, hit.label);
-          if (na) return { tabId: id, ...na };
-          if (cmd.confirm !== true) return { tabId: id, refused: 'submit', what: hit.label, why: 'this control submits a form', fix: 'call again with confirm: true' };
+        if (hit.submits && cmd.confirm !== true) {
+          return { tabId: id, refused: 'submit', what: hit.label, why: 'this control submits a form', fix: 'call again with confirm: true' };
         }
         if (hit.box) {
           // same trusted path as selector clicks: a label match on a framework control
@@ -2145,13 +2086,9 @@ async function handle(cmd) {
           } }).catch(() => []);
         const hit = (hits || []).find((h) => h.result && h.result.matched === 1);
         if (hit) {
-          if (hit.result.submits) {
-            const na = await needArm('submit', id, hit.result.label);
-            if (na) return { tabId: id, ...na };
-            if (cmd.confirm !== true) {
-              return { tabId: id, refused: 'submit', what: hit.result.label, where: 'frame ' + hit.frameId,
-                       why: 'this control submits a form', fix: 'call again with confirm: true' };
-            }
+          if (hit.result.submits && cmd.confirm !== true) {
+            return { tabId: id, refused: 'submit', what: hit.result.label, where: 'frame ' + hit.frameId,
+                     why: 'this control submits a form', fix: 'call again with confirm: true' };
           }
           const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [hit.frameId] }, args: [cmd.selector],
             func: (sel) => { const el = document.querySelector(sel); if (el) el.click(); return !!el; } }).catch(() => []);
@@ -2164,10 +2101,8 @@ async function handle(cmd) {
       }
       if (found.matched !== 1) return found;
       lastInForm.set(id, !!found.inForm);
-      if (found.submits) {
-        const na = await needArm('submit', id, cmd.selector);
-        if (na) return { tabId: id, ...na };
-        if (cmd.confirm !== true) return { tabId: id, refused: 'submit', what: cmd.selector, why: 'this control submits a form', fix: 'call again with confirm: true' };
+      if (found.submits && cmd.confirm !== true) {
+        return { tabId: id, refused: 'submit', what: cmd.selector, why: 'this control submits a form', fix: 'call again with confirm: true' };
       }
       if (found.box) {
         const hit = await trustedClick(id, found.box).catch((e) => ({ why: String(e.message || e) }));
