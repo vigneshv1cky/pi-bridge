@@ -349,7 +349,13 @@ const dialogLog = [];
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method !== 'Page.javascriptDialogOpening') return;
-  if (!opened.has(source.tabId)) return;
+  // attached, not merely opened: a tab driven by explicit id is still one whose prompt
+  // must not reach the owner, and a skipped tab is recorded rather than passed over
+  if (!attachedTabs.has(source.tabId) && !opened.has(source.tabId)) {
+    dialogLog.push({ tabId: source.tabId, kind: params.type || 'alert', skipped: true, at: Date.now() });
+    if (dialogLog.length > 20) dialogLog.shift();
+    return;
+  }
   const kind = params.type || 'alert';
   const accept = kind === 'beforeunload';
   dialogLog.push({ tabId: source.tabId, kind, message: String(params.message || '').slice(0, 160), at: Date.now(), accepted: accept });
@@ -538,6 +544,13 @@ async function clickNode(target, backendNodeId) {
 
 // a command sent to a target that is no longer attached never settles, so every call
 // to the debugger carries a deadline and a stale attachment is cleared before attaching
+async function setUpAttachment(target) {
+  // page domain: dialog events. bring to front and focus emulation: presses and keys land.
+  await cdp(target, 'Page.enable').catch(() => undefined);
+  await cdp(target, 'Page.bringToFront').catch(() => undefined);
+  await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+}
+
 function cdp(target, method, params, ms = 8000) {
   return Promise.race([
     chrome.debugger.sendCommand(target, method, params),
@@ -578,21 +591,16 @@ async function withDebugger(tabId, fn, opts = {}) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (tab && !tab.active) {
       await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
-      // wait for the activation to land: a menu or dialog opened in a tab that is still
-      // becoming front is not yet in the tree the next probe reads
-      for (let i = 0; i < 10; i++) {
-        const now = await chrome.tabs.get(tabId).catch(() => null);
-        if (now && now.active) break;
-        await new Promise((r) => setTimeout(r, 40));
-      }
+      // the flag flips before the tab is actually in front, so a poll on it returns at once;
+      // a fixed settle is what a menu opened in the tab needs before it reaches the tree
+      await new Promise((r) => setTimeout(r, 140));
     }
   }
   if (!attachedTabs.has(tabId)) {
     try { await chrome.debugger.attach(target, '1.3'); }
     catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
     attachedTabs.add(tabId);
-    await cdp(target, 'Page.enable').catch(() => undefined);
-    await cdp(target, 'Page.bringToFront').catch(() => undefined);
+    await setUpAttachment(target);
     await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
   }
   try {
@@ -608,6 +616,9 @@ async function withDebugger(tabId, fn, opts = {}) {
     attachedTabs.delete(tabId);
     try { await chrome.debugger.attach(target, '1.3'); } catch { throw e; }
     attachedTabs.add(tabId);
+    // the retry must restore everything the first attach set up, or dialogs stop being
+    // answered and input into an unfocused window is discarded while reporting success
+    await setUpAttachment(target);
     return await fn(target);
   }
 }
@@ -1049,9 +1060,19 @@ async function handle(cmd) {
       const findItems = () => withDebugger(id, (target) => axMatches(target, { role: 'menuitem', limit: 40 })).catch(() => []);
       const copyItem = async () => {
         const items = await findItems();
+        // a menu entry without geometry cannot be clicked; taking it would leave the
+        // clipboard untouched and the previous contents would be returned as page data
         return (Array.isArray(items) ? items : [])
-          .find((m) => /^Copy\b/i.test(m.name) && !/markdown/i.test(m.name)) || null;
+          .find((m) => /^Copy\b/i.test(m.name) && !/markdown/i.test(m.name) && m.box && m.box.width && m.box.height) || null;
       };
+      const readClipboard = async () => {
+        const got = await withDebugger(id, async (target) => cdp(target, 'Runtime.evaluate', {
+          expression: 'navigator.clipboard.readText()', awaitPromise: true, returnByValue: true,
+        })).catch((e) => ({ err: String(e.message || e) }));
+        if (got && got.err) return { error: got.err };
+        return { text: got && got.result ? got.result.value : null };
+      };
+      const before = await readClipboard();
       const clickByName = async (want) => {
         const items = await findItems();
         const pick = (Array.isArray(items) ? items : []).find((m) => new RegExp('^' + want + '\\b').test(m.name));
@@ -1076,22 +1097,26 @@ async function handle(cmd) {
           copy = await copyItem();
         }
       }
-      if (!copy) return { tabId: id, ok: false, app, why: 'the Edit menu did not offer Copy' };
+      if (!copy) return { tabId: id, ok: false, app, why: 'the Edit menu did not offer a clickable Copy' };
       await trustedClick(id, copy.box).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 450));
 
       // read it back through the page; a couple of tries, because the copy is asynchronous
       let text = null, error = null;
       for (let i = 0; i < 4 && text === null; i++) {
-        const got = await withDebugger(id, async (target) => cdp(target, 'Runtime.evaluate', {
-          expression: 'navigator.clipboard.readText()', awaitPromise: true, returnByValue: true,
-        })).catch((e) => ({ err: String(e.message || e) }));
-        if (got && got.err) error = got.err;
-        else if (got && got.result && typeof got.result.value === 'string') text = got.result.value;
+        const got = await readClipboard();
+        if (got.error) error = got.error;
+        else if (typeof got.text === 'string') text = got.text;
         if (text === null) await new Promise((r) => setTimeout(r, 250));
       }
       lastUsed.set(id, Date.now());
       if (text === null) return { tabId: id, ok: false, app, copied: copy, why: 'the clipboard could not be read', error };
+      // if the clipboard is exactly what it was before the copy, nothing was copied, and
+      // returning it would present the owner's earlier contents as this page's data
+      if (before && !before.error && typeof before.text === 'string' && before.text === text) {
+        return { tabId: id, ok: false, app, copied: copy, why: 'the app did not copy anything: Copy may be disabled with no selection',
+                 clipboardUnchanged: true, chars: text.length };
+      }
       return { tabId: id, ok: true, app, copied: copy, chars: text.length, text: text.slice(0, cmd.limit || 20000) };
     }
     case 'dialogs': {
@@ -1878,10 +1903,8 @@ async function handle(cmd) {
       // grids and rich editors expose nothing a selector can address, and one insertion is
       // both faster and free of the per-key duplication of key events.
       if (!cmd.selector || cmd.selector === 'focused' || cmd.into === 'focused') {
-        if (cmd.submit) {
-          const na = await needArm('submit', id, 'typing that submits');
-          if (na) return { tabId: id, ...na };
-          if (cmd.confirm !== true) return { tabId: id, refused: 'submit', why: 'this call would submit the form under the caret', fix: 'call again with confirm: true' };
+        if (cmd.submit && cmd.confirm !== true) {
+          return { tabId: id, refused: 'submit', why: 'this call would submit the form under the caret', fix: 'call again with confirm: true' };
         }
         const out = await withDebugger(id, async (target) => {
           await cdp(target, 'Input.insertText', { text: String(cmd.text || '') });

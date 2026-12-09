@@ -21,6 +21,15 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PAS
   const { closed, refused } = await closeTabs([7], { remove: async () => { throw new Error('nope'); }, unmark: (id) => unmarked.push(id) });
   check('a total failure unmarks nothing', closed.length === 0 && refused[0] === 7 && unmarked.length === 0, JSON.stringify({ closed, refused, unmarked }));
 }
+// a tab that is already gone is closed, not refused
+{
+  const unmarked = [];
+  const { closed, refused } = await closeTabs([5], {
+    remove: async () => { throw new Error('No tab with id: 5.'); },
+    unmark: (id) => unmarked.push(id),
+  });
+  check('a tab already gone counts as closed', closed[0] === 5 && refused.length === 0 && unmarked[0] === 5, JSON.stringify({ closed, refused, unmarked }));
+}
 // empty input is not an error
 {
   const { closed, refused } = await closeTabs([], { remove: async () => {}, unmark: () => {} });
