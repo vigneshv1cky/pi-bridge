@@ -1,4 +1,5 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
+import { closeTabs } from './lib/closeTabs.js';
 const PORT = 8791;
 let TOKEN = null;        // pasted once into the popup, kept in chrome.storage.local
 const GROUP_TITLE = 'Pi';
@@ -2217,11 +2218,10 @@ async function handle(cmd) {
       }
       // a tab that refuses to close stays in the record: clearing the set wholesale made the
       // survivors unprovable, and a window of them unclosable by any tool
-      const refused = [];
-      for (const id of ids) {
-        const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
-        if (ok) unmarkOpened(id); else refused.push(id);
-      }
+      const { refused } = await closeTabs(ids, {
+        remove: (id) => chrome.tabs.remove(id),
+        unmark: (id) => unmarkOpened(id),
+      });
       // the group is gone by now, so removing the window cannot make Chrome save one; this is
       // the whole point of the ordering above
       let windowClosed = false;
