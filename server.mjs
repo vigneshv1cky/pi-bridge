@@ -520,8 +520,13 @@ async function callTool(name, args = {}) {
       return { content: [{ type: 'text', text: JSON.stringify({ ...summary,
         note: 'the compositor painted nothing after the first frame, so a static page recorded as one picture is expected' }) }] };
     }
-    // durations come from the timestamps the compositor reported, not from a nominal frame rate
-    const at = frames.map((f) => (f.ts ? f.ts * 1000 : f.takenAt));
+    // durations come from the timestamps the compositor reported, not from a nominal frame
+    // rate. Two clocks must never be mixed in one array: a frame without a paint time would
+    // inject its wall-clock arrival into a paint timeline and the gap would read as years.
+    const everyFrameTimed = frames.every((f) => Number(f.ts) > 0);
+    const clock = everyFrameTimed ? 'paint' : 'arrival';
+    const base = everyFrameTimed ? frames[0].ts * 1000 : frames[0].takenAt;
+    const at = frames.map((f) => (everyFrameTimed ? f.ts * 1000 : f.takenAt - base));
     const gaps = at.slice(1).map((t, i) => Math.max(0, t - at[i]));
     const lines = [];
     frames.forEach((f, i) => {
@@ -537,7 +542,7 @@ async function callTool(name, args = {}) {
       '-pix_fmt', 'yuv420p', '-movflags', '+faststart', video], { encoding: 'utf8' });
     const stalls = gaps.map((g, i) => ({ gapMs: Math.round(g), afterFrame: i + 1 })).filter((x) => x.gapMs > 100).slice(0, 8);
     const worst = gaps.length ? Math.round(Math.max(...gaps)) : 0;
-    const out = { ...summary, video: ff.status === 0 ? video : undefined,
+    const out = { ...summary, clock, video: ff.status === 0 ? video : undefined,
       ffmpeg: ff.status === 0 ? 'ok' : String(ff.stderr || '').slice(-300),
       longestGapMs: worst, stallsOver100ms: stalls };
     if (r.ok && r.result) out.durationMs = r.result.durationMs;
@@ -720,7 +725,7 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
   const http = await import('node:http');
   const HTTP_PORT = Number(process.env.PI_BRIDGE_HTTP_PORT || 8792);
   const HOSTS = new Set([`127.0.0.1:${HTTP_PORT}`, `localhost:${HTTP_PORT}`, `[::1]:${HTTP_PORT}`]);
-  http.createServer(async (req, res) => {
+  const door = http.createServer(async (req, res) => {
     const deny = (code, why) => res.writeHead(code, { 'content-type': 'text/plain' }).end(why);
     // A page can POST here without a preflight: text/plain is a simple request, so no
     // CORS approval is ever asked for and the action would simply happen. Four checks
@@ -749,8 +754,13 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
         res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: String(e.message || e) }));
       }
     });
-  }).listen(HTTP_PORT, '127.0.0.1');
-  process.stderr.write(`pi-bridge http door on 127.0.0.1:${HTTP_PORT}\n`);
+  });
+  door.on('error', (e) => {
+    // another instance already serves the door; this one stays a stdio front, which is
+    // exactly what the proxy branch above was written for
+    process.stderr.write(`pi-bridge door not bound (${e.code}); serving stdio only\n`);
+  });
+  door.listen(HTTP_PORT, '127.0.0.1', () => process.stderr.write(`pi-bridge http door on 127.0.0.1:${HTTP_PORT}\n`));
 }
 
 // Watching the extension: a file change reloads it, because Chrome offers no outside

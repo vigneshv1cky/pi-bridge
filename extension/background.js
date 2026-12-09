@@ -987,6 +987,7 @@ async function handle(cmd) {
       const id = cmd.tabId || (await lastUsedTab());
       const widths = (cmd.widths && cmd.widths.length ? cmd.widths : [360, 768, 1280]).slice(0, 5);
       const results = [];
+      try {
       for (const width of widths) {
         await withDebugger(id, async (target) => {
           await cdp(target, 'Emulation.setDeviceMetricsOverride',
@@ -1031,7 +1032,10 @@ async function handle(cmd) {
           if (shot) results[results.length - 1].image = shot;
         }
       }
-      await withDebugger(id, async (target) => { await cdp(target, 'Emulation.clearDeviceMetricsOverride'); }).catch(() => undefined);
+      } finally {
+        // a page left at 360 px because one width threw would be a silent trap for the next call
+        await withDebugger(id, async (target) => { await cdp(target, 'Emulation.clearDeviceMetricsOverride'); }).catch(() => undefined);
+      }
       lastUsed.set(id, Date.now());
       const images = results.filter((r) => r.image).map((r) => r.image);
       for (const r of results) delete r.image;
@@ -1067,11 +1071,16 @@ async function handle(cmd) {
         return nodes.length;
       }, [cmd]).catch(() => 0);
       // the tab's own screenshot, so an annotation cannot land on whatever is in front
-      const dataUrl = await withDebugger(id, async (target) => {
-        const shot = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
-        return 'data:image/jpeg;base64,' + shot.data;
-      }).catch(() => undefined);
-      await run(id, () => { document.querySelectorAll('[data-pi-annotation]').forEach((n) => n.remove()); return 0; }).catch(() => 0);
+      let dataUrl;
+      try {
+        dataUrl = await withDebugger(id, async (target) => {
+          const shot = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+          return 'data:image/jpeg;base64,' + shot.data;
+        });
+      } finally {
+        // the boxes must go even when the capture fails, or the page keeps them for good
+        await run(id, () => { document.querySelectorAll('[data-pi-annotation]').forEach((n) => n.remove()); return 0; }).catch(() => 0);
+      }
       lastUsed.set(id, Date.now());
       return { dataUrl, drawn };
     }
@@ -1437,8 +1446,12 @@ async function handle(cmd) {
       }
       if (cmd.frames) {
         const parts = await runFrames(id, () => ({ url: location.href, text: document.body ? document.body.innerText : '' }));
-        const merged = parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`);
-        return { tabId: id, frames: parts.length, text: merged.join('\n\n').slice(0, cmd.limit || 40000) };
+        const merged = cleanText(parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`).join('\n\n'));
+        const outFrames = { tabId: id, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true };
+        // a frame is a page: it gets the same injection scan the top document gets
+        const warns = scanPageText(merged);
+        if (warns.length) outFrames.warnings = warns;
+        return outFrames;
       }
       const page = await run(id, () => {
         const visible = document.body ? document.body.innerText : '';
