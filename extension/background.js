@@ -246,6 +246,7 @@ function sendEvent(payload) {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!watched || source.tabId !== watched.tabId) return;
+  saveWatchSoon();
   if (method === 'Network.requestWillBeSent') {
     pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'request',
       url: (params.request && params.request.url || '').slice(0, 400),
@@ -285,6 +286,33 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 // A watcher is one debugger attachment that stays on, so a page's requests and
 // console output are still there when the thing goes wrong.
 let watched = null;               // { tabId, requests: [], console: [], errors: [] }
+
+// The worker is evicted whenever Chrome feels like it, and a watcher held only in memory
+// vanishes with it while the page stays open. The buffers are mirrored to session storage
+// so a later call can pick them up instead of reporting that nothing was ever watched.
+const WATCH_STORE = 'watchState';
+let watchSaveTimer = null;
+
+function saveWatchSoon() {
+  if (watchSaveTimer) return;
+  watchSaveTimer = setTimeout(() => {
+    watchSaveTimer = null;
+    if (!watched) { chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); return; }
+    chrome.storage.session.set({ [WATCH_STORE]: { tabId: watched.tabId,
+      requests: watched.requests.slice(-200), console: watched.console.slice(-120), errors: watched.errors.slice(-80) } })
+      .catch(() => undefined);
+  }, 400);
+}
+
+async function restoreWatch() {
+  if (watched) return watched;
+  const kept = (await chrome.storage.session.get(WATCH_STORE).catch(() => ({})))[WATCH_STORE];
+  if (!kept || typeof kept.tabId !== 'number') return null;
+  const tab = await chrome.tabs.get(kept.tabId).catch(() => null);
+  if (!tab) { await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); return null; }
+  watched = { tabId: kept.tabId, requests: kept.requests || [], console: kept.console || [], errors: kept.errors || [], restored: true };
+  return watched;
+}
 
 const pushCapped = (list, item, cap) => { list.push(item); if (list.length > cap) list.shift(); };
 
@@ -527,9 +555,11 @@ async function handle(cmd) {
       const { tabId } = watched;
       await chrome.debugger.detach({ tabId }).catch(() => undefined);
       watched = null;
+      await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined);
       return { tabId, watching: false };
     }
     case 'network': {
+      await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
       const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
       const rows = watched.requests.filter((r) => (cmd.type ? r.type === cmd.type : true)).filter((r) => (filter ? filter.test(r.url || r.error || '') : true));
@@ -537,6 +567,7 @@ async function handle(cmd) {
                rows: rows.slice(-(cmd.limit || 80)) };
     }
     case 'console': {
+      await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
       const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
       const pick = (list) => list.filter((r) => (filter ? filter.test(r.text || '') : true)).slice(-(cmd.limit || 60));
@@ -609,6 +640,39 @@ async function handle(cmd) {
       }).catch((e) => ({ why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, metrics: out };
+    }
+    case 'css': {
+      // a rule injected into the running page, exactly as a devtools edit would be, so a
+      // fix can be tested without a rebuild — and removed the moment it stops being useful
+      const id = cmd.tabId || (await lastUsedTab());
+      const out = await run(id, (spec) => {
+        const TAG = 'style[data-pi-css]';
+        if (spec.clear) {
+          const n = document.querySelectorAll(TAG).length;
+          document.querySelectorAll(TAG).forEach((x) => x.remove());
+          return { cleared: n };
+        }
+        if (!spec.props || !Object.keys(spec.props).length) {
+          const rules = [...document.querySelectorAll(TAG)].map((x) => x.textContent).join('\n').trim();
+          return { present: !!rules, rules: rules.slice(0, 4000) };
+        }
+        let el = document.querySelector(TAG);
+        if (!el) { el = document.createElement('style'); el.setAttribute('data-pi-css', '1'); document.head.appendChild(el); }
+        const decl = Object.keys(spec.props).map((k) => k + ': ' + spec.props[k] + ' !important;').join(' ');
+        let rule = spec.selector + ' { ' + decl + ' }';
+        if (spec.maxWidth) rule = '@media (max-width: ' + spec.maxWidth + 'px) { ' + rule + ' }';
+        el.textContent += '\n' + rule;
+        // report what the browser actually applied, not what was asked for
+        const applied = {};
+        const target = document.querySelector(spec.selector);
+        if (target) {
+          const cs = getComputedStyle(target);
+          for (const k of Object.keys(spec.props)) applied[k] = cs.getPropertyValue(k);
+        }
+        return { applied: rule.trim(), values: applied };
+      }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...out };
     }
     case 'sweep': {
       // a layout that breaks only at one width is exactly what a still cannot show and a
@@ -708,7 +772,9 @@ async function handle(cmd) {
       // refusals and cancelled downloads are part of the bridge's health, not noise
       const recentDownloads = (await chrome.downloads.search({ limit: 5, orderBy: ['-startTime'] }).catch(() => []))
         .map((d) => ({ id: d.id, state: d.state, tabId: d.tabId, file: (d.filename || '').split('/').pop().slice(0, 40) }));
-      const guards = { blockedDownloads: blockedDownloads.slice(-8), downloadEvents: downloadEvents.slice(-6), recentDownloads };
+      const kept = (await chrome.storage.session.get(WATCH_STORE).catch(() => ({})))[WATCH_STORE];
+      const guards = { blockedDownloads: blockedDownloads.slice(-8), downloadEvents: downloadEvents.slice(-6), recentDownloads,
+        watchMirror: kept ? { tabId: kept.tabId, requests: (kept.requests || []).length, console: (kept.console || []).length } : null };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
       return { version: chrome.runtime.getManifest().version, window: agentWindow,

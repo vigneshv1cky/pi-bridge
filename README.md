@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**44 tools.**
+**45 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -88,6 +88,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
 | `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
 | `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
+| `pi_css` | Change styles in the running page, the way a devtools edit would: give a selector and the properties to set, optionally inside a max-width media query |
 | `pi_sweep` | Render the page at several widths and report, for each, whether the document scrolls sideways and which elements overflow their box and by how many pi |
 | `pi_annotate` | Screenshot the page with a labelled box drawn around each element matching a selector, then remove the boxes. Shows which element a report is about, i |
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
@@ -168,6 +169,28 @@ Actions with consequences are refused unless the call says so:
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Changing the page without rebuilding it
+
+`pi_css` injects a rule into the running page, the way a devtools edit would: a selector, the properties, and optionally a max-width media query. It reports the values the browser actually applied, and `clear` removes everything it added.
+
+Measured 2026-12-09 on a page with a fixed 900 px block and a non-wrapping line:
+
+| Step | Document width at 360 px | Offenders |
+|---|---|---|
+| Before | 940 px | 580 px and 76 px over |
+| After `#wide { max-width: 100% }` and `#toolong { white-space: normal }`, inside `@media (max-width: 480px)` | **368 px** | one, 8 px |
+| After `clear` | 940 px | 580 px and 76 px again |
+
+The loop closes: `pi_sweep` measures, `pi_css` changes, `pi_sweep` proves the change and `pi_diff` proves nothing else moved — none of which needs the source to be touched.
+
+One honest detail: the reported `values` are read at the current viewport, so a rule inside a media query reads as not applied until the width matches. The sweep is what puts it there.
+
+## The watcher survives the worker
+
+A service worker is evicted whenever Chrome feels like it, and a watcher held only in memory went with it while the page stayed open — a failure hit twice during this build. The buffers are now mirrored to session storage, keyed by tab, and a question about them restores the mirror if the in-memory copy has gone.
+
+Verified: the mirror is written while watching (2 requests, 3 console messages) and removed on `pi_unwatch`; `pi_status` reports it. The restore path itself only runs when the worker dies, which cannot be forced from outside, so it is implemented and reasoned rather than demonstrated.
 
 ## Widths, and pointing at the thing
 

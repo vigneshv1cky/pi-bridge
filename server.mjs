@@ -196,6 +196,13 @@ const TOOLS = [
   { name: 'pi_frame', description: 'Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually happened at one instant.',
     inputSchema: { type: 'object', properties: { at: { oneOf: [{ type: 'number' }, { type: 'string' }] },
       dir: { type: 'string', description: 'recording folder, when the recording is no longer current' } } } },
+  { name: 'pi_css', description: 'Change styles in the running page, the way a devtools edit would: give a selector and the properties to set, optionally inside a max-width media query. The browser-applied values come back, so the result is measured rather than assumed. Clear removes every override; omitting props lists what is active.',
+    inputSchema: { type: 'object', properties: {
+      selector: { type: 'string' },
+      props: { type: 'object', description: 'property to value, for example { width: "100%", margin: "0" }' },
+      maxWidth: { type: 'number', description: 'wrap the rule in @media (max-width: Npx)' },
+      clear: { type: 'boolean', description: 'remove every override this tool added' },
+      tabId: { type: 'number' } }, required: ['selector'] } },
   { name: 'pi_sweep', description: 'Render the page at several widths and report, for each, whether the document scrolls sideways and which elements overflow their box and by how many pixels. Finds the layout that breaks at one width, which a still screenshot cannot show. Optionally returns a screenshot at each width.',
     inputSchema: { type: 'object', properties: {
       widths: { type: 'array', items: { type: 'number' }, description: 'defaults to 360, 768 and 1280' },
@@ -268,7 +275,7 @@ const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
   pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
-  pi_sweep: 'sweep', pi_annotate: 'annotate',
+  pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
   pi_read_many: 'readMany', pi_extract: 'extract', pi_wait_for: 'waitFor',
