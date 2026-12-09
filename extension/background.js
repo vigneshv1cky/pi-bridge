@@ -282,6 +282,26 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   chrome.debugger.sendCommand(source, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
 });
 
+// ---- interception: fail, slow or redirect a request the page makes -----------
+let interceptRules = [];          // { pattern: RegExp, action: 'fail'|'delay'|'redirect', to, delayMs }
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (method !== 'Fetch.requestPaused' || !interceptRules.length) return;
+  const url = (params.request && params.request.url) || '';
+  const rule = interceptRules.find((r) => r.pattern.test(url));
+  const target = { tabId: source.tabId };
+  if (!rule) { cdp(target, 'Fetch.continueRequest', { requestId: params.requestId }).catch(() => undefined); return; }
+  if (rule.action === 'fail') {
+    cdp(target, 'Fetch.failRequest', { requestId: params.requestId, errorReason: rule.error || 'Failed' }).catch(() => undefined);
+  } else if (rule.action === 'redirect') {
+    cdp(target, 'Fetch.continueRequest', { requestId: params.requestId, url: rule.to }).catch(() => undefined);
+  } else {
+    setTimeout(() => {
+      cdp(target, 'Fetch.continueRequest', { requestId: params.requestId }).catch(() => undefined);
+    }, Math.max(0, rule.delayMs || 1000));
+  }
+});
+
 // ---- dev tools: what a page fetched and what it said while doing it ----------
 // A watcher is one debugger attachment that stays on, so a page's requests and
 // console output are still there when the thing goes wrong.
@@ -329,7 +349,20 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 // the accessibility tree, narrowed to what a caller asked for, with a box for each hit
 async function axMatches(target, spec) {
   await cdp(target, 'Accessibility.enable').catch(() => undefined);
-  const { nodes } = await cdp(target, 'Accessibility.getFullAXTree');
+  // the top document first, then each subframe: a button inside an iframe is invisible
+  // to a tree gathered from the top alone, which is why frame clicks failed
+  const frames = await cdp(target, 'Page.getFrameTree').then((t2) => {
+    const out = [];
+    const walk = (node) => { if (!node) return; if (node.frame) out.push(node.frame.id); for (const c of node.childFrames || []) walk(c); };
+    walk(t2 && t2.frameTree);
+    return out;
+  }).catch(() => []);
+  let nodes = [];
+  for (const frameId of (frames.length ? frames : [null])) {
+    const got = await cdp(target, 'Accessibility.getFullAXTree', frameId ? { frameId } : {})
+      .catch(() => ({ nodes: [] }));
+    nodes = nodes.concat(got.nodes || []);
+  }
   const wantName = String(spec.name || '').toLowerCase();
   const wantRole = String(spec.role || '').toLowerCase();
   const hits = [];
@@ -358,6 +391,15 @@ async function axMatches(target, spec) {
     } catch { /* a node without a box is reported without one */ }
   }
   return hits;
+}
+
+// a node can be clicked inside whichever frame owns it, even when no page coordinates exist
+async function clickNode(target, backendNodeId) {
+  const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
+  const r = await cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+    functionDeclaration: 'function(){ this.scrollIntoView({block:"center"}); this.click(); return true; }' });
+  await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+  return !!(r && r.result && r.result.value);
 }
 
 // a command sent to a target that is no longer attached never settles, so every call
@@ -626,6 +668,15 @@ async function handle(cmd) {
       const action = cmd.action || 'click';
       if (action === 'click') {
         if (hit.disabled) return { tabId: id, ok: false, why: 'control is disabled', what: hit };
+        const inFrame = await run(id, (pt) => {
+          const el = document.elementFromPoint(pt.x, pt.y);
+          return !!(el && el.tagName === 'IFRAME');
+        }, [{ x: hit.box.x + hit.box.width / 2, y: hit.box.y + hit.box.height / 2 }]).catch(() => false);
+        if (inFrame && hit.backendNodeId) {
+          const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId)).catch(() => false);
+          lastUsed.set(id, Date.now());
+          return { tabId: id, ok: viaTree, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
+        }
         if (cmd.confirm !== true) {
           const under = await run(id, (pt) => {
             const el = document.elementFromPoint(pt.x, pt.y);
@@ -661,6 +712,112 @@ async function handle(cmd) {
       }).catch((e) => ({ why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, metrics: out };
+    }
+    case 'intercept': {
+      const id = cmd.tabId || (await lastUsedTab());
+      if (cmd.clear) {
+        interceptRules = [];
+        await withDebugger(id, (t) => cdp(t, 'Fetch.disable')).catch(() => undefined);
+        return { tabId: id, intercepting: 0, cleared: true };
+      }
+      if (!cmd.pattern) return { tabId: id, ok: false, why: 'give a pattern, for example "api/orders"' };
+      interceptRules.push({ pattern: new RegExp(cmd.pattern, 'i'), action: cmd.action || 'fail',
+        to: cmd.to, delayMs: cmd.delayMs, error: cmd.error });
+      await withDebugger(id, async (t) => {
+        await cdp(t, 'Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+      }).catch(() => undefined);
+      lastUsed.set(id, Date.now());
+      return { tabId: id, intercepting: interceptRules.length, rule: { pattern: String(interceptRules.at(-1).pattern), action: interceptRules.at(-1).action } };
+    }
+    case 'audit': {
+      // contrast, labels and target size, computed from the live page rather than from opinions
+      const id = cmd.tabId || (await lastUsedTab());
+      const out = await run(id, (spec) => {
+        const parse = (c) => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null;
+          const p = m[1].split(',').map((x) => parseFloat(x)); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+        const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+        const bgOf = (el) => {
+          let node = el;
+          while (node && node !== document.documentElement) {
+            const c = parse(getComputedStyle(node).backgroundColor);
+            if (c && c.a > 0.95) return c;
+            node = node.parentElement;
+          }
+          return { r: 255, g: 255, b: 255, a: 1 };
+        };
+        const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); const [hi, lo] = l1 > l2 ? [l1, l2] : [l2, l1]; return (hi + 0.05) / (lo + 0.05); };
+        const describe = (el) => { const t = el.tagName.toLowerCase(); const i = el.id ? '#' + el.id : '';
+          const txt = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 40); return { path: t + i, text: txt }; };
+        const lowContrast = [], unlabelled = [], smallTargets = [], missingAlt = [];
+        const seen = new Set();
+        for (const el of document.querySelectorAll('body *')) {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+          const own = [...el.childNodes].filter((x) => x.nodeType === 3).map((x) => x.textContent).join(' ').trim();
+          if (own.length > 1) {
+            const fg = parse(cs.color); const size = parseFloat(cs.fontSize); const bold = parseInt(cs.fontWeight, 10) >= 700;
+            if (fg) {
+              const bg = bgOf(el); const r = ratio(fg, bg);
+              const large = size >= 24 || (size >= 18.66 && bold);
+              const need = large ? 3 : 4.5;
+              if (r < need) { const k = 'c' + own.slice(0, 20); if (!seen.has(k)) { seen.add(k);
+                lowContrast.push({ ...describe(el), ratio: Math.round(r * 100) / 100, need, size, colour: cs.color, background: `rgb(${bg.r},${bg.g},${bg.b})` }); } }
+            }
+          }
+          if (/^(input|select|textarea)$/i.test(el.tagName) && !/^(hidden|submit|button|image|reset)$/i.test(el.type || '')) {
+            const labelled = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.title
+              || (el.id && document.querySelector('label[for="' + el.id + '"]'))
+              || el.closest('label') || el.placeholder;
+            if (!labelled) unlabelled.push(describe(el));
+          }
+          if (/^(a|button|input|select)$/i.test(el.tagName) || el.getAttribute('role') === 'button') {
+            const r = el.getBoundingClientRect();
+            if (r.width && r.height && (r.width < 24 || r.height < 24)) smallTargets.push({ ...describe(el), w: Math.round(r.width), h: Math.round(r.height) });
+          }
+          if (el.tagName === 'IMG' && !el.getAttribute('alt')) missingAlt.push(describe(el));
+        }
+        return { lowContrast: lowContrast.slice(0, spec.limit || 10), unlabelled: unlabelled.slice(0, spec.limit || 10),
+                 smallTargets: smallTargets.slice(0, spec.limit || 10), missingAlt: missingAlt.slice(0, spec.limit || 10),
+                 counts: { lowContrast: lowContrast.length, unlabelled: unlabelled.length, smallTargets: smallTargets.length, missingAlt: missingAlt.length } };
+      }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...out };
+    }
+    case 'har': {
+      // a standard archive of what the page fetched, with bodies when they are still held
+      const id = cmd.tabId || (await lastUsedTab());
+      await restoreWatch();
+      if (!watched) return { ok: false, why: 'watch the page first: a HAR needs something to have happened' };
+      const entries = [];
+      const byId = new Map();
+      for (const r of watched.requests) {
+        if (r.type === 'request') byId.set(r.id, { id: r.id, url: r.url, method: r.method, at: r.at });
+        if (r.type === 'response') {
+          const base = byId.get(r.id) || { id: r.id, url: r.url, method: 'GET', at: r.at };
+          entries.push({ ...base, status: r.status, mime: r.mime });
+        }
+        if (r.type === 'failed') {
+          const base = byId.get(r.id) || { id: r.id, url: '', method: 'GET', at: r.at };
+          entries.push({ ...base, status: 0, error: r.error });
+        }
+      }
+      const bodies = cmd.bodies !== false;
+      for (const e of entries.slice(-(cmd.limit || 100))) {
+        if (!bodies) break;
+        try {
+          const b = await withDebugger(id, (t) => cdp(t, 'Network.getResponseBody', { requestId: e.id }, 4000));
+          if (b && b.body) e.body = b.base64Encoded ? '(base64) ' + b.body.slice(0, 2000) : b.body.slice(0, 20000);
+        } catch { /* the body is gone once the page has moved on */ }
+      }
+      const har = { log: { version: '1.2', creator: { name: 'pi-bridge', version: '0.1.0' },
+        pages: [], entries: entries.map((e) => ({ startedDateTime: new Date(e.at).toISOString(),
+          request: { method: e.method, url: e.url, httpVersion: '', headers: [], queryString: [], cookies: [], headersSize: -1, bodySize: -1 },
+          response: { status: e.status || 0, statusText: e.error || '', httpVersion: '', headers: [], cookies: [],
+            content: { size: (e.body || '').length, mimeType: e.mime || '', text: e.body },
+            redirectURL: '', headersSize: -1, bodySize: (e.body || '').length },
+          cache: {}, timings: { send: 0, wait: 0, receive: 0 }, time: 0 })) } };
+      return { tabId: id, entries: har.log.entries.length, har };
     }
     case 'css': {
       // a rule injected into the running page, exactly as a devtools edit would be, so a
@@ -1351,6 +1508,54 @@ async function handle(cmd) {
             label: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
         }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
+        if (hit.matched !== 1 && cmd.frames !== false) {
+          const found = await withDebugger(id, (target) => axMatches(target, { name: want, limit: 8 })).catch(() => []);
+          const ACTIONABLE = /^(button|link|textbox|searchbox|combobox|checkbox|radio|menuitem|tab|switch|slider)$/;
+          const withNode = (Array.isArray(found) ? found : []).filter((m) => m.backendNodeId && ACTIONABLE.test(m.role));
+          if (withNode.length === 1) {
+            const only = withNode[0];
+            await withDebugger(id, (target) => clickNode(target, only.backendNodeId)).catch(() => undefined);
+            lastUsed.set(id, Date.now());
+            return { tabId: id, matched: 1, clicked: only.name, role: only.role, trusted: false,
+                     note: 'clicked through the accessibility tree, in whichever frame holds it' };
+          }
+          if (withNode.length > 1) return { tabId: id, matched: withNode.length, why: 'ambiguous across frames',
+            candidates: withNode.map((m) => m.role + ' ' + m.name.slice(0, 40)) };
+        }
+        if (hit.matched !== 1 && cmd.frames !== false) {
+          // the same search inside every frame, for a label that lives in an iframe
+          const hits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, args: [{ want }],
+            func: (spec) => {
+              const label = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '')
+                .replace(/\s+/g, ' ').trim().toLowerCase();
+              const all = [...document.querySelectorAll('button, a, [role=button], label, input[type=submit], input[type=button]')];
+              const exact = all.filter((el) => label(el) === spec.want);
+              const match = exact.length === 1 ? exact : all.filter((el) => label(el).startsWith(spec.want));
+              if (match.length !== 1) return { matched: match.length };
+              const el = match[0];
+              const submits = (el.tagName === 'INPUT' && /^(submit|image)$/i.test(el.type || ''))
+                || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
+              return { matched: 1, submits, clicked: (el.innerText || el.value || '').slice(0, 40) };
+            } }).catch(() => []);
+          const f = (hits || []).find((h) => h.result && h.result.matched === 1);
+          if (f) {
+            if (f.result.submits && cmd.confirm !== true) {
+              return { tabId: id, refused: 'submit', what: f.result.clicked, where: 'frame ' + f.frameId,
+                       why: 'this control submits a form', fix: 'call again with confirm: true' };
+            }
+            await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [f.frameId] }, args: [{ want }],
+              func: (spec) => {
+                const label = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '')
+                  .replace(/\s+/g, ' ').trim().toLowerCase();
+                const all = [...document.querySelectorAll('button, a, [role=button], label, input[type=submit], input[type=button]')];
+                const exact = all.filter((el) => label(el) === spec.want);
+                const match = exact.length === 1 ? exact : all.filter((el) => label(el).startsWith(spec.want));
+                if (match.length === 1) match[0].click();
+                return match.length;
+              } }).catch(() => undefined);
+            return { tabId: id, matched: 1, clicked: f.result.clicked, where: 'frame ' + f.frameId, trusted: false };
+          }
+        }
         if (hit.matched !== 1) return { tabId: id, ...hit };
         lastInForm.set(id, !!hit.inForm);
         if (hit.submits && cmd.confirm !== true) {
@@ -1383,6 +1588,32 @@ async function handle(cmd) {
         return { matched: 1, submits, inForm: !!el.form, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
       }, [cmd.selector]);
       lastUsed.set(id, Date.now());
+      if (found.matched === 0 && cmd.frames !== false) {
+        const hits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, args: [cmd.selector],
+          func: (sel) => {
+            const els = [...document.querySelectorAll(sel)];
+            if (els.length !== 1) return { matched: els.length };
+            const el = els[0];
+            const submits = (el.tagName === 'INPUT' && /^(submit|image)$/i.test(el.type || ''))
+              || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
+            return { matched: 1, submits, inForm: !!el.form,
+                     label: (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 48) };
+          } }).catch(() => []);
+        const hit = (hits || []).find((h) => h.result && h.result.matched === 1);
+        if (hit) {
+          if (hit.result.submits && cmd.confirm !== true) {
+            return { tabId: id, refused: 'submit', what: hit.result.label, where: 'frame ' + hit.frameId,
+                     why: 'this control submits a form', fix: 'call again with confirm: true' };
+          }
+          const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [hit.frameId] }, args: [cmd.selector],
+            func: (sel) => { const el = document.querySelector(sel); if (el) el.click(); return !!el; } }).catch(() => []);
+          lastUsed.set(id, Date.now());
+          return { tabId: id, matched: 1, trusted: false, where: 'frame ' + hit.frameId, clicked: hit.result.label,
+                   ok: !!(done && done[0] && done[0].result),
+                   note: 'clicked inside the frame: a cross-origin frame gives no page coordinates, so this click is not trusted' };
+        }
+        return found;
+      }
       if (found.matched !== 1) return found;
       lastInForm.set(id, !!found.inForm);
       if (found.submits && cmd.confirm !== true) {

@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**45 tools.**
+**48 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -88,6 +88,9 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
 | `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
 | `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
+| `pi_intercept` | Make a page fail, slow down or redirect a request it makes: fail returns an error, delay holds it, redirect sends it elsewhere. Applied by url pattern |
+| `pi_audit` | Audit the page for the defects nobody sees: text below 4.5:1 contrast (3:1 for large text), inputs with no label, targets under 24 px, images with no  |
+| `pi_har` | Export what the watched page fetched as a HAR 1.2 archive, with response bodies when they are still held. For handing traffic to someone else, or open |
 | `pi_css` | Change styles in the running page, the way a devtools edit would: give a selector and the properties to set, optionally inside a max-width media query |
 | `pi_sweep` | Render the page at several widths and report, for each, whether the document scrolls sideways and which elements overflow their box and by how many pi |
 | `pi_annotate` | Screenshot the page with a labelled box drawn around each element matching a selector, then remove the boxes. Shows which element a report is about, i |
@@ -171,6 +174,38 @@ Every door to a click is guarded: by selector, by role and name, and by coordina
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## The guard suite
+
+```
+node test/guards.mjs
+```
+
+Thirteen assertions, run against a page the script serves itself: every door to a click (selector, label, coordinate, role and name), typing that submits, Enter in a form, an upload, a direct download, a download the page starts, a click inside an iframe, an intercepted request, the accessibility audit and the HAR. Each refusal is asserted as a refusal, not assumed.
+
+```
+13/13 passed
+```
+
+Written because a door was found open by accident on 2026-12-09 — submit was guarded for selector clicks and not for the other two. Run it after any change to a click path.
+
+## Afterwards: what the suite found
+
+Two of the thirteen failed on first run, and both were real:
+
+- **The label path never got the frame fallback**; a button inside an iframe matched nothing.
+- **The accessibility tree stops at the top document.** `Accessibility.getFullAXTree` with no frame id returns the top frame only, so `pi_find` could not see into an iframe. It now walks `Page.getFrameTree` and asks each frame in turn, and a node found in a frame is clicked inside that frame — which has to be an untrusted click, because a cross-origin frame exposes no page coordinates.
+
+## Iframes, interception, audit and HAR
+
+| Tool | What it does |
+|---|---|
+| `pi_click {frames}` / `pi_act` | reaches controls inside frames, through the accessibility tree or by label; reports `where: inside a frame` and `trusted: false` |
+| `pi_intercept` | fails, delays or redirects a request by url pattern, then `clear` |
+| `pi_audit` | contrast below 4.5:1 (3:1 for large text), unlabelled inputs, targets under 24 px, images with no alt |
+| `pi_har` | HAR 1.2 of the watched page, with bodies where they are still held |
+
+The honest limit on iframes: a cross-origin frame cannot be clicked with a trusted event, because its coordinates are not in the page's system. The click lands, and it is a script click — a framework that insists on `isTrusted` will ignore it.
 
 ## Changing the page without rebuilding it
 

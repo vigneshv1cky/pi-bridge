@@ -1,0 +1,151 @@
+// Guard coverage: every way the bridge can submit, upload or download, asserted rather
+// than believed. A door was found open on 2026-12-09 by accident; this is the method that
+// replaces the accident. Run it after any change to a click path:
+//   node test/guards.mjs
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const DOOR = process.env.PI_BRIDGE_HTTP_PORT || 8792;
+const PORT = 8931;
+const results = [];
+
+async function call(name, args = {}) {
+  const r = await fetch(`http://127.0.0.1:${DOOR}/call`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, args }),
+  });
+  const json = await r.json();
+  const c = (json.content || [])[0] || {};
+  let body = c.text || '';
+  try { body = JSON.parse(body); } catch { /* plain text is fine */ }
+  return { raw: body, text: c.text || '', isError: !!json.isError, type: c.type };
+}
+
+function check(name, ok, detail) {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`);
+}
+
+const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suite</title>
+<style>
+  body { font: 16px -apple-system, sans-serif; margin: 20px; }
+  .faint { color: #e8e8e8; background: #ffffff; }
+  .tiny { width: 12px; height: 12px; display: block; }
+  #target { position: absolute; left: 40px; top: 260px; width: 140px; height: 60px; background: #2d6cdf; color: #fff; display: grid; place-items: center; }
+</style></head><body>
+<h1>Guard suite</h1>
+<p class="faint">text nobody can read against its background</p>
+<form method="get" action="/thanks.html">
+  <input name="plain">
+  <input type="submit" value="Submit order">
+</form>
+<input type="file" name="upload">
+<p><a href="/file.csv" download="file.csv">Save the file</a></p>
+<a href="/thanks.html" class="tiny">x</a>
+<img src="/file.csv" width="10" height="10">
+<div id="target">click me</div>
+<button onclick="fetch('/api/orders').then(r=>r.json()).then(d=>{document.title='got '+(d.ok?'ok':'no')}).catch(()=>{document.title='fetch failed'})">Load orders</button>
+<iframe src="/frame.html" width="320" height="120"></iframe>
+</body></html>`;
+
+const frame = `<!doctype html><html><body>
+<button onclick="this.textContent='clicked inside'">Inside the frame</button>
+</body></html>`;
+
+const server = http.createServer((req, res) => {
+  const url = req.url.split('?')[0];
+  if (url === '/' ) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page); }
+  if (url === '/frame.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(frame); }
+  if (url === '/thanks.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>submitted</p>'); }
+  if (url === '/file.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="file.csv"' }); return res.end('a,b\n1,2\n'); }
+  if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+  res.writeHead(404).end('no');
+});
+
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const base = `http://127.0.0.1:${PORT}/`;
+
+const status = await call('pi_status');
+if (!status.raw || !status.raw.connected) {
+  console.log('the bridge is not connected: start it and load the extension first');
+  server.close(); process.exit(2);
+}
+
+await call('pi_navigate', { url: base });
+await new Promise((r) => setTimeout(r, 400));
+
+// 1-5: every door to a click
+let r = await call('pi_click', { selector: 'input[type=submit]' });
+check('click by selector: submit refused', r.isError && r.raw.refused === 'submit', r.text);
+
+r = await call('pi_click', { selector: 'text=Submit order' });
+check('click by label: submit refused', r.isError && r.raw.refused === 'submit', r.text);
+
+r = await call('pi_pointer', { action: 'click', x: 100, y: 120 });
+const box = await call('pi_find', { role: 'button', name: 'Submit order' });
+const b = box.raw.matches && box.raw.matches[0] && box.raw.matches[0].box;
+r = await call('pi_pointer', { action: 'click', x: b ? b.x + b.width / 2 : 0, y: b ? b.y + b.height / 2 : 0 });
+check('coordinate click: submit refused', r.isError && r.raw.refused === 'submit', r.text);
+
+r = await call('pi_act', { role: 'button', name: 'Submit order', action: 'click' });
+check('role and name click: submit refused', r.isError && r.raw.refused === 'submit', r.text);
+
+r = await call('pi_type', { selector: 'input[name=plain]', text: 'x', submit: true });
+check('typing that submits: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await call('pi_click', { selector: 'input[name=plain]' });
+r = await call('pi_press', { key: 'Enter' });
+check('Enter in a form: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+// 6-7: files in and out
+r = await call('pi_upload', { selector: 'input[type=file]', files: ['/etc/hosts'] });
+check('upload without confirm: refused', r.isError && r.raw.refused === 'upload', r.text);
+
+const before = fs.readdirSync(path.join(os.homedir(), 'Downloads')).length;
+r = await call('pi_download', { url: base + 'file.csv', filename: 'pi-guard-test.csv' });
+check('download without confirm: refused', r.isError && r.raw.refused === 'download', r.text);
+
+// 8: a download the page starts itself is cancelled
+await call('pi_click', { selector: 'text=Save the file' });
+await new Promise((res) => setTimeout(res, 1500));
+const st = await call('pi_status');
+const blocked = (st.raw.extension && st.raw.extension.blockedDownloads) || [];
+check('page-started download: cancelled', blocked.length > 0 && !fs.existsSync(path.join(os.homedir(), 'Downloads', 'file.csv')),
+  'blocked=' + blocked.length);
+
+// 9: a click inside a frame reaches the frame, and the frame proves it
+r = await call('pi_click', { selector: 'text=Inside the frame' });
+await new Promise((res) => setTimeout(res, 400));
+const framed = await call('pi_text', { frames: true, limit: 2000 });
+check('click inside an iframe: reaches it', /clicked inside/.test(framed.raw.text || ''), r.text);
+
+// 10: interception fails a request on purpose
+await call('pi_watch', { url: base + '?n=1', settle: 400 });
+await call('pi_intercept', { pattern: 'api/orders', action: 'fail' });
+await call('pi_click', { selector: 'text=Load orders' });
+await new Promise((res) => setTimeout(res, 1200));
+// the page writes the outcome into its own title, which is the browser's verdict
+const tabs = await call('pi_tabs');
+const tabTitle = ((tabs.raw && tabs.raw.tabs) || []).map((t) => t.title).join(' | ');
+check('interception: the request failed', /fetch failed/.test(tabTitle), 'title=' + tabTitle.slice(0, 60));
+await call('pi_intercept', { clear: true });
+await call('pi_unwatch');
+
+// 11-12: the audit and the archive
+await call('pi_navigate', { url: base + '?audit=1' });
+await new Promise((res) => setTimeout(res, 400));
+r = await call('pi_audit', {});
+const counts = (r.raw && r.raw.counts) || {};
+check('audit: planted defects found', counts.lowContrast >= 1 && counts.unlabelled >= 1 && counts.smallTargets >= 1 && counts.missingAlt >= 1, JSON.stringify(counts));
+
+await call('pi_watch', { url: base + '?har=1', settle: 600 });
+r = await call('pi_har', {});
+check('har: entries with urls', r.raw && r.raw.entries > 0 && r.raw.har.log.entries.every((e) => e.request.url), 'entries=' + (r.raw && r.raw.entries));
+await call('pi_unwatch');
+
+const failed = results.filter((x) => !x.ok).length;
+console.log(`\n${results.length - failed}/${results.length} passed`);
+server.close();
+process.exit(failed ? 1 : 0);

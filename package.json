@@ -21,5 +21,8 @@
     "browser-automation",
     "ai-agent",
     "browser-mcp"
-  ]
+  ],
+  "scripts": {
+    "test": "node test/guards.mjs"
+  }
 }
