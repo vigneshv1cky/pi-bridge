@@ -166,6 +166,8 @@ Actions with consequences are refused unless the call says so:
 | Downloading a URL | refused |
 | A download the page starts on its own | cancelled, and listed in `blockedDownloads`; `pi_status` reports every download event with its attribution |
 
+Every door to a click is guarded: by selector, by role and name, and by coordinate. The last two were open for a day — found on 2026-12-09 while walking the DMV scheduler, where a coordinate click advanced a form that the selector path would have refused. A guard with a bypass is worse than no guard, because it is believed.
+
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.

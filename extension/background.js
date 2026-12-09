@@ -484,6 +484,18 @@ async function handle(cmd) {
         start = { x: box.x, y: box.y };
       }
       if (!Number.isFinite(start.x) || !Number.isFinite(start.y)) return { tabId: id, ok: false, why: 'give x and y, or a selector' };
+      if ((cmd.action || 'click') !== 'move' && cmd.confirm !== true) {
+        const under = await run(id, (pt) => {
+          const el = document.elementFromPoint(pt.x, pt.y);
+          if (!el) return null;
+          const submits = (el.tagName === 'INPUT' && /^(submit|image)$/i.test(el.type || ''))
+            || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
+          return { submits, label: (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 48), inForm: !!el.form };
+        }, [start]).catch(() => null);
+        if (under && under.submits) {
+          return { tabId: id, refused: 'submit', what: under.label, why: 'the point is over a control that submits a form', fix: 'call again with confirm: true' };
+        }
+      }
       const button = cmd.button || 'left';
       const btnMask = { left: 1, right: 2, middle: 4 }[button] || 1;
       const action = cmd.action || 'click';
@@ -614,6 +626,15 @@ async function handle(cmd) {
       const action = cmd.action || 'click';
       if (action === 'click') {
         if (hit.disabled) return { tabId: id, ok: false, why: 'control is disabled', what: hit };
+        if (cmd.confirm !== true) {
+          const under = await run(id, (pt) => {
+            const el = document.elementFromPoint(pt.x, pt.y);
+            if (!el) return null;
+            return (el.tagName === 'INPUT' && /^(submit|image)$/i.test(el.type || ''))
+              || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
+          }, [{ x: hit.box.x + hit.box.width / 2, y: hit.box.y + hit.box.height / 2 }]).catch(() => false);
+          if (under) return { tabId: id, refused: 'submit', what: hit.name, why: 'this control submits a form', fix: 'call again with confirm: true' };
+        }
         const done = await trustedClick(id, hit.box).catch((e) => ({ why: String(e.message || e) }));
         return { tabId: id, ok: !done.why, action, what: { role: hit.role, name: hit.name }, ...done };
       }
