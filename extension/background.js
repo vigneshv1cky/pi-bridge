@@ -311,7 +311,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         if (worth) {
           watched.bodyMirror = watched.bodyMirror || [];
           watched.bodyMirror.push({ id: params.requestId, kind, url: (meta && meta.url) || '', body: cut.slice(0, 20000) });
-          if (watched.bodyMirror.length > 10) watched.bodyMirror.shift();
+          if (watched.bodyMirror.length > 50) watched.bodyMirror.shift();
         }
       })
       .catch(() => undefined);
@@ -391,7 +391,7 @@ function saveWatchSoon() {
     if (!watched) { chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); return; }
     chrome.storage.session.set({ [WATCH_STORE]: { tabId: watched.tabId,
       requests: watched.requests.slice(-200), console: watched.console.slice(-120), errors: watched.errors.slice(-80),
-      bodyMirror: (watched.bodyMirror || []).slice(-10) } })
+      bodyMirror: (watched.bodyMirror || []).slice(-50) } })
       .catch(() => undefined);
   }, 400);
 }
@@ -471,6 +471,42 @@ async function axMatches(target, spec) {
     } catch { /* a node without a box is reported without one */ }
   }
   return hits;
+}
+
+async function frameOffset(target, frameId) {
+  if (!frameId) return { x: 0, y: 0, depth: 0 };
+  const tree = await cdp(target, 'Page.getFrameTree').catch(() => null);
+  const parentOf = new Map();
+  const walk = (node, parent) => {
+    if (!node || !node.frame) return;
+    if (parent) parentOf.set(node.frame.id, parent);
+    for (const c of node.childFrames || []) walk(c, node.frame.id);
+  };
+  walk(tree && tree.frameTree, null);
+  let x = 0, y = 0, depth = 0, id = frameId;
+  while (parentOf.has(id)) {
+    const owner = await cdp(target, 'DOM.getFrameOwner', { frameId: id }).catch(() => null);
+    if (!owner || !owner.backendNodeId) return null;
+    const rect = await cdp(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId })
+      .then(({ object }) => cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+        functionDeclaration: 'function(){ const r=this.getBoundingClientRect(); return {x:r.x,y:r.y,bx:this.clientLeft||0,by:this.clientTop||0}; }' }))
+      .then((r) => (r && r.result && r.result.value) || null)
+      .catch(() => null);
+    if (!rect) return null;
+    x += rect.x + (rect.bx || 0);
+    y += rect.y + (rect.by || 0);
+    depth++;
+    id = parentOf.get(id);
+  }
+  return { x, y, depth };
+}
+
+// what a control in a frame would do if clicked, asked inside that frame
+async function frameControl(target, backendNodeId) {
+  const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
+  const r = await cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+    functionDeclaration: 'function(){ const el=this; return { submits: (el.tagName === "INPUT" && /^(submit|image)$/i.test(el.type||"")) || (el.tagName === "BUTTON" && /^submit$/i.test(el.getAttribute("type")||"submit") && !!el.form), inForm: !!el.form, label: (el.innerText||el.value||"").replace(/\\s+/g," ").trim().slice(0,48) }; }' });
+  return (r && r.result && r.result.value) || null;
 }
 
 // a node can be clicked inside whichever frame owns it, even when no page coordinates exist
@@ -797,6 +833,15 @@ async function handle(cmd) {
       const matches = await withDebugger(id, (target) => axMatches(target, cmd)).catch((e) => ({ why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       if (!Array.isArray(matches)) return { tabId: id, ok: false, matches: [], why: matches.why };
+      // an unscriptable blank page cannot answer, so the tab's own address stands in
+      const empty = await run(id, () => !document.body || document.body.childElementCount === 0).catch(async () => {
+        const t = await chrome.tabs.get(id).catch(() => null);
+        return !!(t && t.url === 'about:blank');
+      });
+      if (!matches.length && empty) {
+        return { tabId: id, count: 0, matches: [], emptyDocument: true,
+                 note: 'the document has no elements: nothing to match, which is not the same as nothing matching' };
+      }
       return { tabId: id, count: matches.length, matches };
     }
     case 'act': {
@@ -812,15 +857,35 @@ async function handle(cmd) {
       const action = cmd.action || 'click';
       if (action === 'click') {
         if (hit.disabled) return { tabId: id, ok: false, why: 'control is disabled', what: hit };
-        if (hit.inFrame && cmd.confirm !== true) {
-          return { tabId: id, refused: 'submit', what: hit.name, where: 'inside a frame',
-                   why: 'a control inside a frame may submit, and its coordinates are not the page\'s', fix: 'call again with confirm: true' };
-        }
         const inFrame = !!hit.inFrame;
-        if (inFrame && hit.backendNodeId) {
-          const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId)).catch(() => false);
-          lastUsed.set(id, Date.now());
-          return { tabId: id, ok: viaTree, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
+        if (inFrame) {
+          // the frame answers for itself: a plain button is clicked without a ceremony, a
+          // submit still needs the yes
+          const facts = await withDebugger(id, (target) => frameControl(target, hit.backendNodeId)).catch(() => null);
+          if (facts && (facts.submits || facts.inForm) && cmd.confirm !== true) {
+            return { tabId: id, refused: 'submit', what: facts.label || hit.name, where: 'inside a frame',
+                     why: 'this control submits a form', fix: 'call again with confirm: true' };
+          }
+        }
+        if (inFrame && hit.box) {
+          // sum the frame's position up the tree and click there for real; a cross-origin
+          // frame exposes its own node's rectangle, and the parent exposes the frame's
+          const off = await withDebugger(id, (target) => frameOffset(target, hit.frameId)).catch(() => null);
+          if (off) {
+            const point = { x: off.x + hit.box.x + hit.box.width / 2, y: off.y + hit.box.y + hit.box.height / 2, width: 0, height: 0 };
+            const done = await trustedClick(id, point).catch((e) => ({ why: String(e.message || e) }));
+            if (!done.why) {
+              lastUsed.set(id, Date.now());
+              return { tabId: id, ok: true, action, what: { role: hit.role, name: hit.name },
+                       where: 'inside a frame, ' + off.depth + ' deep', trusted: true, clicked: done.clicked };
+            }
+          }
+          // if the offset cannot be resolved, a click inside the frame still does something
+          if (hit.backendNodeId) {
+            const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId)).catch(() => false);
+            lastUsed.set(id, Date.now());
+            return { tabId: id, ok: viaTree, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
+          }
         }
         if (cmd.confirm !== true) {
           const under = await run(id, (pt) => {
@@ -1028,11 +1093,13 @@ async function handle(cmd) {
       const until = Date.now() + Math.min(cmd.timeoutMs || 120000, 600000);
       let done = false;
       let state = null;
+      let startedInSignIn = null;
       while (Date.now() < until) {
         state = await run(id, () => ({ url: location.href, title: document.title,
                                        text: (document.body ? document.body.innerText : '').slice(0, 4000) })).catch(() => null);
         // a page that cannot be read is evidence of nothing: closed, crashed, or an error
         const read = !!(state && state.url);
+        if (startedInSignIn === null && read) startedInSignIn = /log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title);
         const gone = cmd.until === 'leave' ? (read && !/log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title))
           : cmd.untilText ? !!(state && state.text.includes(cmd.untilText))
           : cmd.untilSelector ? await run(id, (sel) => document.querySelectorAll(sel).length > 0, [cmd.untilSelector]).catch(() => false)
@@ -1042,7 +1109,7 @@ async function handle(cmd) {
       }
       await chrome.windows.update(win, { focused: false }).catch(() => undefined);
       return { tabId: id, done, url: state && state.url, title: state && state.title,
-               note: done ? 'the page left its sign-in state'
+               note: done ? (startedInSignIn === false ? 'the page was not in a sign-in to begin with' : 'the page left its sign-in state')
                  : state && state.url ? 'the deadline passed while still in sign-in'
                  : 'the page could not be read: closed, crashed, or not a readable document',
                windowInFront: false, note2: 'the window is put back behind whatever had the screen' };

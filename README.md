@@ -154,23 +154,23 @@ Recordings and their frames are written under `$TMPDIR/pi-record`, in folders cr
 | `pi_audit` | contrast under 4.5:1 (3:1 large), unlabelled inputs, targets under 24 px, images with no alt |
 | `pi_metrics` | task and script time, layout and style recalculations, node count, heap |
 
-Data requests get sixty body slots and everything else twelve, because a page of images should not crowd out the JSON worth reading. The last ten data bodies are mirrored with the watcher, so a restored watcher can still answer.
+Data requests get sixty body slots and everything else twelve, because a page of images should not crowd out the JSON worth reading. The last fifty data bodies are mirrored with the watcher, so a restored watcher can still answer.
 
 ## Pointing at things
 
 | Tool | What it does |
 |---|---|
-| `pi_find` | controls by role and name from the accessibility tree, with a box for each; works where CSS selectors do not, on markup generated at runtime |
+| `pi_find` | controls by role and name from the accessibility tree, with a box for each; works where CSS selectors do not, on markup generated at runtime. An empty document is reported as `emptyDocument`, which is not the same as nothing matching |
 | `pi_act` | clicks or types into the one match; more than one match is refused and listed as candidates |
 | `pi_pointer` | click, move, press, release, wheel, a stepped drag, or a real HTML5 drop carrying a `DataTransfer` |
 | `pi_snapshot`, `pi_diff` | the page as lines; then the lines that appeared and vanished, refused if the tab has left the page the snapshot was taken on |
 | `pi_sweep` | renders at several widths and reports sideways scrolling and each element overflowing its box, by how many pixels |
 | `pi_annotate` | a screenshot with a labelled box around each match, removed afterwards |
 | `pi_css` | a rule injected into the running page, with the values the browser applied; `clear` removes them |
-| `pi_handoff` | raises Pi's window for a sign-in needing a person, waits for the page to leave its sign-in state, then puts the window back |
+| `pi_handoff` | raises Pi's window for a sign-in needing a person, waits for the page to leave its sign-in state, then puts the window back. A page that cannot be read — closed tab, crashed renderer — is reported as unreadable, never as a finished sign-in |
 | `pi_history` | back and forward through the tab's own history, which keeps a filled form's state |
 
-The honest limit on iframes: a control inside a cross-origin frame is clicked from inside that frame, which is not a trusted event. A framework that insists on `isTrusted` will ignore it.
+**Frames are clicked for real.** The position of a frame inside the page is the sum of its `iframe` element's rectangle up the tree, and the parent can read that rectangle even when the framed document is cross-origin. A control inside a frame is therefore clicked at page coordinates with a trusted event, and the click is verified against the frame's own text. The frame is asked whether its control submits, so a plain button needs no ceremony and a submit still needs the yes. If the offset cannot be resolved, the click falls back to one made inside the frame and reports `trusted: false`.
 
 ## Windows and tabs
 
@@ -204,7 +204,7 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 33 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/guards.mjs` — 36 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
 ## Security
@@ -233,11 +233,10 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 | eBay, Newegg | extraction, pagination, JSON capture | automated scraping is refused; go through the bridge |
 | Any page behind a sign-in | everything, in the owner's Chrome | `pi_handoff` needs a person for the password, the code or the captcha |
 
-- A cross-origin frame cannot receive a trusted click.
-- One recording at a time, one watcher at a time.
-- The body mirror keeps ten entries, so a long session loses the older ones.
-- `pi_find` on a blank page returns zero matches, which is true and useless.
-- A tab that refuses to close, and a handoff whose tab dies mid-sign-in, have no assertion.
+- One recording at a time, one watcher at a time — they are single values in the extension, so a second request is refused rather than keyed by tab.
+- The body mirror keeps fifty entries; a very long session still loses the oldest.
+- A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
+- A tab that refuses to close has no assertion: making one refuse on demand needs a browser that behaves differently from this one.
 
 ## Behaviour worth knowing
 

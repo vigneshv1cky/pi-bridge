@@ -63,6 +63,7 @@ const server = http.createServer((req, res) => {
   if (url === '/frame.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(frame); }
   if (url === '/thanks.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>submitted</p>'); }
   if (url === '/file.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="file.csv"' }); return res.end('a,b\n1,2\n'); }
+  if (url === '/login.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<title>Sign in</title><form><input name=u><input type=password name=p><button>Sign in</button></form>'); }
   if (url === '/redirect') { res.writeHead(302, { location: '/thanks.html' }); return res.end(); }
   if (url === '/json') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
@@ -139,6 +140,16 @@ check('interception: the request failed', /fetch failed/.test(tabTitle), 'title=
 await call('pi_intercept', { clear: true });
 await call('pi_unwatch');
 
+// 9a: a plain control inside a frame is clicked for real, not scripted
+r = await call('pi_click', { selector: 'text=Inside the frame', frames: false });
+await call('pi_navigate', { url: base + '?frame2=1' });
+await new Promise((res) => setTimeout(res, 400));
+const frameAct = await call('pi_act', { role: 'button', name: 'Inside the frame', action: 'click' });
+await new Promise((res) => setTimeout(res, 400));
+const frameAfter = await call('pi_text', { frames: true, limit: 2000 });
+check('a control in a frame is clicked with a trusted event',
+  frameAct.raw.trusted === true && /clicked inside/.test(frameAfter.raw.text || ''), JSON.stringify({ act: frameAct.raw, text: (frameAfter.raw.text || '').slice(0, 60) }));
+
 // 9b: a submit inside a frame is still a submit, by role and by coordinate
 await call('pi_navigate', { url: base + '?frame=1' });
 await new Promise((res) => setTimeout(res, 400));
@@ -168,6 +179,24 @@ r = await call('pi_history', { direction: 'forward' });
 check('history: forward returns', r.raw.ok === true && r.raw.index === 1, r.text);
 r = await call('pi_handoff', {});
 check('handoff without confirm: refused', r.isError && r.raw.refused === 'focus', r.text);
+
+// 10d2: the handoff cannot call an unreadable page a finished sign-in
+// the tab is closed underneath a running handoff, which is the one case that must not
+// be reported as a finished sign-in
+await call('pi_navigate', { url: base + 'login.html' });
+const handTabs = await call('pi_tabs');
+// the tab that is actually showing the sign-in, not whichever is first in the list
+const handId = ((handTabs.raw.tabs || []).find((t) => /login\.html/.test(t.url || '')) || {}).id;
+const pending = call('pi_handoff', { confirm: true, until: 'leave', tabId: handId, timeoutMs: 4000 });
+await new Promise((res) => setTimeout(res, 700));
+await call('pi_close', { tabId: handId });
+r = await pending;
+check('handoff: a tab that dies is not a finished sign-in', r.raw.done === false && /could not be read/.test(r.raw.note || ''), r.text);
+
+// 10d3: a blank document is reported as empty, not as a search that found nothing
+await call('pi_navigate', { url: 'about:blank' });
+r = await call('pi_find', { role: 'button' });
+check('find on an empty document says so', r.raw.emptyDocument === true, r.text);
 
 // 10e: a redirect counts as arrival, a replay says so, and a drop with files is screened
 r = await call('pi_navigate', { url: base + 'redirect' });
