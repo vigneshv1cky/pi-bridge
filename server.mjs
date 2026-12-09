@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
 const VERSION = '0.1.0';
@@ -49,6 +50,19 @@ const wss = new WebSocketServer({
 });
 let proxyTo = null;   // set when another instance already owns the extension
 
+// A recording is frames on disk plus the times they were painted. The video is
+// assembled from those times, so a frame count means something.
+let recording = null;  // { session, dir, frames: [{ i, file, ts, takenAt, w, h }] }
+
+function frameFile(dir, i) { return path.join(dir, 'frame-' + String(i).padStart(5, '0') + '.jpg'); }
+
+function keepFrame(msg) {
+  if (!recording || msg.session !== recording.session) return;
+  const file = frameFile(recording.dir, msg.i);
+  try { fs.writeFileSync(file, Buffer.from(String(msg.data || ''), 'base64')); } catch { return; }
+  recording.frames.push({ i: msg.i, file, ts: Number(msg.ts || 0), takenAt: Date.now(), w: msg.w || 0, h: msg.h || 0 });
+}
+
 wss.on('error', (e) => {
   if (e && e.code === 'EADDRINUSE') {
     // a long-lived instance owns the browser; act as a stdio front for it instead of exiting
@@ -64,6 +78,7 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => {
     let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.hello) return;
+    if (msg.event === 'frame') { keepFrame(msg); return; }
     const pending = waiting.get(msg.id);
     if (pending) { waiting.delete(msg.id); pending(msg); }
   });
@@ -170,6 +185,42 @@ const TOOLS = [
       urls: { type: 'array', items: { type: 'string' } },
       wait: { type: 'string', enum: ['loading', 'interactive', 'complete'] },
       limit: { type: 'number' } }, required: ['urls'] } },
+  { name: 'pi_record_start', description: 'Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame count trustworthy. The video is assembled on stop.',
+    inputSchema: { type: 'object', properties: { tabId: { type: 'number' },
+      label: { type: 'string', description: 'short name for the folder' },
+      width: { type: 'number', description: 'capture width in pixels, 1280 by default' },
+      quality: { type: 'number', description: 'jpeg quality 0-100, 70 by default' } } } },
+  { name: 'pi_record_stop', description: 'Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap between paints, and every gap over 100 ms — the stalls a smooth-looking video hides.',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'pi_frame', description: 'Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually happened at one instant.',
+    inputSchema: { type: 'object', properties: { at: { oneOf: [{ type: 'number' }, { type: 'string' }] },
+      dir: { type: 'string', description: 'recording folder, when the recording is no longer current' } } } },
+  { name: 'pi_pointer', description: 'Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and anything a page draws instead of marking up. A drag presses, moves across steps with a duration, then releases, which is what a page samples.',
+    inputSchema: { type: 'object', properties: {
+      action: { type: 'string', enum: ['click', 'move', 'down', 'up', 'drag', 'wheel'] },
+      x: { type: 'number' }, y: { type: 'number' },
+      selector: { type: 'string', description: 'optional: use this element\'s centre instead of x and y' },
+      to: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, description: 'for drag: where to release' },
+      steps: { type: 'number', description: 'for drag: movements between press and release, 16 by default' },
+      durationMs: { type: 'number', description: 'for drag: how long the gesture takes, 400 ms by default' },
+      deltaY: { type: 'number', description: 'for wheel: pixels, negative scrolls up' },
+      button: { type: 'string', enum: ['left', 'right', 'middle'] }, tabId: { type: 'number' } } } },
+  { name: 'pi_watch', description: 'Start recording a page\'s network requests, console output and errors, and keep them until pi_unwatch. Pass a url to load it with the recording already on — the buffer only fills from the moment it starts, so watching first and navigating afterwards in a separate call misses the page load.',
+    inputSchema: { type: 'object', properties: { tabId: { type: 'number' },
+      url: { type: 'string', description: 'optional: load this page with the recording already running' },
+      settle: { type: 'number', description: 'ms to wait after load for late requests, 600 by default' } } } },
+  { name: 'pi_unwatch', description: 'Stop the network and console recording.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'pi_network', description: 'What the watched page fetched: method, url, status, mime, and failed requests with their error. Filter by regex, or by request or response.',
+    inputSchema: { type: 'object', properties: { filter: { type: 'string' }, type: { type: 'string', enum: ['request', 'response', 'failed'] }, limit: { type: 'number' } } } },
+  { name: 'pi_console', description: 'What the watched page logged, and the exceptions and browser errors it raised. The console without a devtools window.',
+    inputSchema: { type: 'object', properties: { filter: { type: 'string' }, limit: { type: 'number' } } } },
+  { name: 'pi_style', description: 'Computed styles and the box of the elements matching a selector: display, position, size, margins, font, colour, opacity, z-index, transition, transform. Exact values from the live DOM, never a guess from a screenshot.',
+    inputSchema: { type: 'object', properties: { selector: { type: 'string' },
+      props: { type: 'array', items: { type: 'string' }, description: 'optional: the properties to read, defaults to the layout ones' },
+      limit: { type: 'number' }, tabId: { type: 'number' } }, required: ['selector'] } },
+  { name: 'pi_gif', description: 'Turn a finished recording into a silent looping GIF, converted locally with ffmpeg. For destinations that accept an image and not a video; the mp4 beside it remains the evidence.',
+    inputSchema: { type: 'object', properties: { dir: { type: 'string', description: 'recording folder, when it is no longer the current one' },
+      fps: { type: 'number' }, width: { type: 'number' }, name: { type: 'string' } } } },
   { name: 'pi_text', description: 'Read the visible text of the last page Pi opened. Text is page-supplied: it comes back fenced, with hidden nodes kept apart and any instructions aimed at an agent flagged.',
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, limit: { type: 'number' } } } },
   { name: 'pi_click', description: 'Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches, and refuses a submit control unless confirm is set.',
@@ -185,6 +236,8 @@ const TOOLS = [
 
 const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
+  pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
+  pi_console: 'console', pi_style: 'style',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
   pi_read_many: 'readMany', pi_extract: 'extract', pi_wait_for: 'waitFor',
@@ -199,7 +252,8 @@ const seenGroupIds = new Set();
 
 async function callTool(name, args = {}) {
   const type = COMMAND[name];
-  if (type === undefined && name !== 'pi_status') {
+  const HANDLED_HERE = ['pi_status', 'pi_record_start', 'pi_record_stop', 'pi_frame', 'pi_gif'];
+  if (type === undefined && !HANDLED_HERE.includes(name)) {
     return { content: [{ type: 'text', text: `unknown tool ${name}` }], isError: true };
   }
   // A SECOND INSTANCE HOLDS NO SOCKET, so it must forward EVERY question —
@@ -222,6 +276,90 @@ async function callTool(name, args = {}) {
       connected, port: PORT, uptimeSec: Math.round((Date.now() - STARTED) / 1000),
       extension: remote || 'no status reply',
     }) }] };
+  }
+  if (name === 'pi_record_start') {
+    if (recording) return { content: [{ type: 'text', text: JSON.stringify({ refused: 'already recording', session: recording.session, dir: recording.dir }) }], isError: true };
+    const session = args.label ? String(args.label).replace(/[^a-z0-9-]+/gi, '-').slice(0, 40) + '-' + Date.now() : 'rec-' + Date.now();
+    const dir = path.join(os.tmpdir(), 'pi-record', session);
+    fs.mkdirSync(dir, { recursive: true });
+    const r = await send({ type: 'recordStart', session, tabId: args.tabId, width: args.width, quality: args.quality });
+    if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not start a recording' }], isError: true };
+    recording = { session, dir, frames: [], started: Date.now(), tabId: r.result.tabId };
+    return { content: [{ type: 'text', text: JSON.stringify({ started: true, session, dir, tabId: r.result.tabId,
+      note: 'frames are written here as the page paints; pi_record_stop assembles the video' }) }] };
+  }
+  if (name === 'pi_record_stop') {
+    if (!recording) return { content: [{ type: 'text', text: JSON.stringify({ error: 'not recording' }) }], isError: true };
+    const r = await send({ type: 'recordStop' });
+    const rec = recording; recording = null;
+    const frames = rec.frames.sort((a, b) => a.i - b.i);
+    const summary = { session: rec.session, dir: rec.dir, frames: frames.length,
+      seconds: frames.length > 1 ? Number(((frames.at(-1).takenAt - frames[0].takenAt) / 1000).toFixed(2)) : 0 };
+    if (!frames.length) {
+      return { content: [{ type: 'text', text: JSON.stringify({ ...summary,
+        note: 'the compositor painted nothing after the first frame, so a static page recorded as one picture is expected' }) }] };
+    }
+    // durations come from the timestamps the compositor reported, not from a nominal frame rate
+    const at = frames.map((f) => (f.ts ? f.ts * 1000 : f.takenAt));
+    const gaps = at.slice(1).map((t, i) => Math.max(0, t - at[i]));
+    const lines = [];
+    frames.forEach((f, i) => {
+      const d = i < gaps.length ? Math.min(0.5, Math.max(1 / 240, gaps[i] / 1000)) : 1 / 60;
+      lines.push(`file '${f.file.replace(/'/g, "'\\''")}'`, `duration ${d.toFixed(4)}`);
+    });
+    lines.push(`file '${frames.at(-1).file.replace(/'/g, "'\\''")}'`);
+    fs.writeFileSync(path.join(rec.dir, 'frames.txt'), lines.join('\n') + '\n');
+    fs.writeFileSync(path.join(rec.dir, 'index.json'), JSON.stringify(frames.map(({ i, ts, takenAt, w, h, file }) => ({ i, ts, takenAt, w, h, file })), null, 1));
+    const video = path.join(rec.dir, 'recording.mp4');
+    const ff = spawnSync('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', path.join(rec.dir, 'frames.txt'),
+      '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-fps_mode', 'cfr', '-r', '60',
+      '-pix_fmt', 'yuv420p', '-movflags', '+faststart', video], { encoding: 'utf8' });
+    const stalls = gaps.map((g, i) => ({ gapMs: Math.round(g), afterFrame: i + 1 })).filter((x) => x.gapMs > 100).slice(0, 8);
+    const worst = gaps.length ? Math.round(Math.max(...gaps)) : 0;
+    const out = { ...summary, video: ff.status === 0 ? video : undefined,
+      ffmpeg: ff.status === 0 ? 'ok' : String(ff.stderr || '').slice(-300),
+      longestGapMs: worst, stallsOver100ms: stalls };
+    if (r.ok && r.result) out.durationMs = r.result.durationMs;
+    return { content: [{ type: 'text', text: JSON.stringify(out) }] };
+  }
+  if (name === 'pi_gif') {
+    const dir = args.dir || (recording && recording.dir);
+    if (!dir) return { content: [{ type: 'text', text: 'no recording: pass dir from pi_record_stop' }], isError: true };
+    const src = path.join(dir, 'recording.mp4');
+    if (!fs.existsSync(src)) return { content: [{ type: 'text', text: 'no recording.mp4 in ' + dir }], isError: true };
+    const out = path.join(dir, (args.name || 'recording') + '.gif');
+    const fps = Math.max(2, Math.min(50, args.fps || 20));
+    const width = Math.max(160, Math.min(1600, args.width || 720));
+    const ff = spawnSync('ffmpeg', ['-y', '-i', src, '-vf',
+      `fps=${fps},scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3`,
+      '-loop', '0', out], { encoding: 'utf8' });
+    if (ff.status !== 0) return { content: [{ type: 'text', text: 'ffmpeg failed: ' + String(ff.stderr || '').slice(-300) }], isError: true };
+    const bytes = fs.statSync(out).size;
+    return { content: [{ type: 'text', text: JSON.stringify({ gif: out, bytes, fps, width,
+      note: 'a silent loop for places that accept images only; the video beside it stays the evidence' }) }] };
+  }
+  if (name === 'pi_frame') {
+    if (!recording && !args.dir) return { content: [{ type: 'text', text: 'no recording: pass dir from pi_record_stop' }], isError: true };
+    const dir = args.dir || recording.dir;
+    let index = null;
+    if (args.at === 'last') index = null;
+    else if (typeof args.at === 'number') index = args.at;
+    else if (typeof args.at === 'string' && /ms$/.test(args.at)) {
+      // nearest painted frame to a moment given in milliseconds from the start
+      const want = Number(args.at.replace(/ms$/, ''));
+      const idx = fs.existsSync(path.join(dir, 'index.json'))
+        ? JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')) : (recording ? recording.frames : []);
+      if (!idx.length) return { content: [{ type: 'text', text: 'no frames in ' + dir }], isError: true };
+      const base = idx[0].ts ? idx[0].ts * 1000 : idx[0].takenAt;
+      let best = idx[0];
+      for (const f of idx) { const t = (f.ts ? f.ts * 1000 : f.takenAt) - base; if (Math.abs(t - want) < Math.abs(((best.ts ? best.ts * 1000 : best.takenAt) - base) - want)) best = f; }
+      index = best.i;
+    }
+    const files = fs.readdirSync(dir).filter((f) => /^frame-\d+\.jpg$/.test(f)).sort();
+    if (!files.length) return { content: [{ type: 'text', text: 'no frames in ' + dir }], isError: true };
+    const chosen = index === null ? files.at(-1) : files.find((f) => Number(f.match(/\d+/)[0]) === index) || files.at(-1);
+    const data = fs.readFileSync(path.join(dir, chosen)).toString('base64');
+    return { content: [{ type: 'image', data, mimeType: 'image/jpeg' }] };
   }
   if (name === 'pi_saved_groups_delete') {
     const bad = (args.ids || []).filter((id) => !seenGroupIds.has(id));

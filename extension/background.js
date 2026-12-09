@@ -235,6 +235,59 @@ async function runFrames(tabId, fn, args) {
   return out.map((r, i) => ({ frame: r.frameId ?? i, result: r.result }));
 }
 
+// ---- recording: every frame the compositor paints, with the time it painted --
+// A video player interpolates, so a recording looks smooth even when the page stutters.
+// The frames and their timestamps are the evidence; the video is for a person to watch.
+let recording = null;             // { tabId, session, frames, startedAt }
+
+function sendEvent(payload) {
+  try { if (socket && socket.readyState === 1) socket.send(JSON.stringify(payload)); } catch { /* the server may have restarted */ }
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!watched || source.tabId !== watched.tabId) return;
+  if (method === 'Network.requestWillBeSent') {
+    pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'request',
+      url: (params.request && params.request.url || '').slice(0, 400),
+      method: (params.request && params.request.method) || 'GET' }, 600);
+  } else if (method === 'Network.responseReceived') {
+    const r = params.response || {};
+    pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'response',
+      url: String(r.url || '').slice(0, 400), status: r.status || 0, mime: String(r.mimeType || '').slice(0, 60) }, 600);
+  } else if (method === 'Network.loadingFailed') {
+    pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'failed',
+      error: params.errorText || 'failed' }, 600);
+  } else if (method === 'Runtime.consoleAPICalled') {
+    const text = (params.args || []).map((a) => (a.value !== undefined ? a.value : a.description || a.type)).join(' ');
+    pushCapped(watched.console, { at: Date.now(), level: params.type || 'log', text: String(text).slice(0, 500) }, 400);
+  } else if (method === 'Runtime.exceptionThrown') {
+    const d = params.exceptionDetails || {};
+    const text = (d.exception && (d.exception.description || d.exception.value)) || d.text || 'exception';
+    pushCapped(watched.errors, { at: Date.now(), text: String(text).slice(0, 600), url: String((d.url || '')).slice(0, 200), line: d.lineNumber }, 200);
+  } else if (method === 'Log.entryAdded') {
+    const e = params.entry || {};
+    pushCapped(watched.errors, { at: Date.now(), level: e.level, text: String(e.text || '').slice(0, 500), url: String(e.url || '').slice(0, 200) }, 200);
+  }
+});
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!recording || source.tabId !== recording.tabId) return;
+  if (method !== 'Page.screencastFrame') return;
+  recording.frames++;
+  const meta = params.metadata || {};
+  sendEvent({ event: 'frame', session: recording.session, i: recording.frames,
+    ts: meta.timestamp, w: meta.deviceWidth || 0, h: meta.deviceHeight || 0, data: params.data });
+  // an unacknowledged frame stops the stream, so acknowledge every one
+  chrome.debugger.sendCommand(source, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
+});
+
+// ---- dev tools: what a page fetched and what it said while doing it ----------
+// A watcher is one debugger attachment that stays on, so a page's requests and
+// console output are still there when the thing goes wrong.
+let watched = null;               // { tabId, requests: [], console: [], errors: [] }
+
+const pushCapped = (list, item, cap) => { list.push(item); if (list.length > cap) list.shift(); };
+
 let netWatch = null;              // { tabId, ids:Set }
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!netWatch || source.tabId !== netWatch.tabId) return;
@@ -245,19 +298,58 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 // keys sent through the debugger are trusted: sites cannot tell them from the owner's
+// a command sent to a target that is no longer attached never settles, so every call
+// to the debugger carries a deadline and a stale attachment is cleared before attaching
+function cdp(target, method, params, ms = 8000) {
+  return Promise.race([
+    chrome.debugger.sendCommand(target, method, params),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('debugger did not answer ' + method)), ms)),
+  ]);
+}
+
+// Chrome throttles a detach followed by an attach on the same tab to about five seconds,
+// so the attachment is kept for the life of the tab rather than cycled per action
+const attachedTabs = new Set();
+
 async function withDebugger(tabId, fn) {
   const target = { tabId };
-  await chrome.debugger.attach(target, '1.3');
-  try { return await fn(target); } finally { await chrome.debugger.detach(target).catch(() => undefined); }
+  // a press or release sent to a tab that is not in front is discarded silently, while
+  // a move is delivered; the tab is brought to the front of Pi's window and the page is
+  // told it has focus, which is the documented way to reach a background tab
+  await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+  if (!attachedTabs.has(tabId)) {
+    try { await chrome.debugger.attach(target, '1.3'); }
+    catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
+    attachedTabs.add(tabId);
+    await cdp(target, 'Page.bringToFront').catch(() => undefined);
+    await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+  }
+  try { return await fn(target); }
+  catch (e) {
+    // a dead attachment answers nothing, so drop it and let the next call attach afresh
+    if (/did not answer|not attached|no tab/i.test(String(e && e.message))) {
+      await chrome.debugger.detach(target).catch(() => undefined);
+      attachedTabs.delete(tabId);
+    }
+    throw e;
+  }
 }
+
+// an attachment can die on its own — a reload, a crash, the owner opening devtools —
+// and the buffers it was filling are then fiction, so say so instead of pretending
+chrome.debugger.onDetach.addListener((source) => {
+  if (source.tabId) attachedTabs.delete(source.tabId);
+  if (watched && source.tabId === watched.tabId) watched = null;
+  if (recording && source.tabId === recording.tabId) recording = null;
+});
 
 async function trustedClick(tabId, rect) {
   return withDebugger(tabId, async (target) => {
     const x = Math.round(rect.x + rect.width / 2);
     const y = Math.round(rect.y + rect.height / 2);
     const base = { x, y, button: 'left', clickCount: 1 };
-    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
-    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
+    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
+    await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
     return { clicked: { x, y } };
   });
 }
@@ -284,6 +376,153 @@ async function handle(cmd) {
     case 'ping':
       return { pong: true, version: chrome.runtime.getManifest().version, window: agentWindow,
                tabs: opened.size, socket: socket && socket.readyState };
+    case 'recordStart': {
+      const id = cmd.tabId || (await lastUsedTab());
+      if (recording) return { ok: false, why: 'already recording tab ' + recording.tabId };
+      const target = { tabId: id };
+      // an inactive tab stops painting for the screencast after about a second, so the
+      // tab is made active inside Pi's window; the window itself stays unfocused
+      await chrome.tabs.update(id, { active: true }).catch(() => undefined);
+      await chrome.debugger.attach(target, '1.3');
+      await chrome.debugger.sendCommand(target, 'Page.enable');
+      await chrome.debugger.sendCommand(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
+      recording = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now() };
+      await chrome.debugger.sendCommand(target, 'Page.startScreencast', {
+        format: 'jpeg', quality: cmd.quality || 70,
+        maxWidth: cmd.width || 1280, maxHeight: cmd.height || 800,
+        everyNthFrame: 1,
+      });
+      return { ok: true, tabId: id, session: recording.session, startedAt: recording.startedAt };
+    }
+    case 'recordStop': {
+      if (!recording) return { ok: false, why: 'not recording' };
+      const { tabId, session, frames, startedAt } = recording;
+      await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast').catch(() => undefined);
+      await chrome.debugger.detach({ tabId }).catch(() => undefined);
+      recording = null;
+      return { ok: true, tabId, session, frames, durationMs: Date.now() - startedAt };
+    }
+    case 'pointer': {
+      // coordinates rather than selectors, for canvases and anything drawn
+      const id = cmd.tabId || (await lastUsedTab());
+      let start = { x: Number(cmd.x), y: Number(cmd.y) };
+      if (cmd.selector) {
+        const box = await run(id, (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = el.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height };
+        }, [cmd.selector]).catch(() => null);
+        if (!box) return { tabId: id, ok: false, why: 'no element for ' + cmd.selector };
+        start = { x: box.x, y: box.y };
+      }
+      if (!Number.isFinite(start.x) || !Number.isFinite(start.y)) return { tabId: id, ok: false, why: 'give x and y, or a selector' };
+      const button = cmd.button || 'left';
+      const btnMask = { left: 1, right: 2, middle: 4 }[button] || 1;
+      const action = cmd.action || 'click';
+      const sent = await withDebugger(id, async (target) => {
+        const fire = (type, x, y, extra) => cdp(target, 'Input.dispatchMouseEvent',
+          { type, x: Math.round(x), y: Math.round(y), button: 'none', clickCount: 0, ...extra });
+        if (action === 'move') { await fire('mouseMoved', start.x, start.y, { button: 'none' }); return { moved: 1 }; }
+        if (action === 'down') { await fire('mousePressed', start.x, start.y, { button, clickCount: 1 }); return { pressed: 1 }; }
+        if (action === 'up') { await fire('mouseReleased', start.x, start.y, { button, clickCount: 1 }); return { released: 1 }; }
+        if (action === 'wheel') {
+          await fire('mouseMoved', start.x, start.y, { button: 'none' });
+          await fire('mouseWheel', start.x, start.y, { button: 'none', deltaX: cmd.deltaX || 0, deltaY: cmd.deltaY || -300 });
+          return { wheel: cmd.deltaY || -300 };
+        }
+        if (action === 'drag') {
+          const to = cmd.to || {};
+          const steps = Math.max(2, Math.min(120, cmd.steps || 16));
+          const duration = Math.max(40, cmd.durationMs || 400);
+          // a real press, then movement a page can sample, then release: a single jump is ignored
+          await fire('mouseMoved', start.x, start.y, { button: 'none' });
+          await fire('mousePressed', start.x, start.y, { button, clickCount: 1 });
+          // each held move costs a couple of seconds when awaited one at a time in a
+          // background window, so the moves are sent together and the order preserved
+          const moves = [];
+          for (let k = 1; k <= steps; k++) {
+            const x = start.x + ((to.x - start.x) * k) / steps;
+            const y = start.y + ((to.y - start.y) * k) / steps;
+            moves.push(fire('mouseMoved', x, y, { button, buttons: btnMask }));
+          }
+          await Promise.all(moves);
+          if (duration > 0) await new Promise((r) => setTimeout(r, Math.min(120, Math.round(duration / 4))));
+          await fire('mouseReleased', to.x, to.y, { button, clickCount: 1 });
+          return { from: start, to, steps, durationMs: duration };
+        }
+        await fire('mouseMoved', start.x, start.y, { button: 'none' });
+        await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
+        await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
+        return { clicked: start };
+      }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, action, ...sent };
+    }
+    case 'watch': {
+      const id = cmd.tabId || (await lastUsedTab());
+      if (watched) return { ok: false, why: 'already watching tab ' + watched.tabId, tabId: watched.tabId };
+      const target = { tabId: id };
+      await chrome.debugger.attach(target, '1.3');
+      watched = { tabId: id, requests: [], console: [], errors: [] };
+      for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
+        await cdp(target, domain).catch(() => undefined);
+      }
+      // watching and loading in one call: a buffer only fills from the moment it starts
+      if (cmd.url) {
+        await chrome.tabs.update(id, { url: cmd.url, active: true }).catch(() => undefined);
+        const until = Date.now() + (cmd.timeout || 15000);
+        while (Date.now() < until) {
+          const t = await chrome.tabs.get(id).catch(() => undefined);
+          if (t && t.status === 'complete') break;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        await new Promise((r) => setTimeout(r, cmd.settle || 600));
+        return { tabId: id, watching: true, url: cmd.url, requests: watched ? watched.requests.length : 0,
+                 console: watched ? watched.console.length : 0, errors: watched ? watched.errors.length : 0 };
+      }
+      return { tabId: id, watching: true };
+    }
+    case 'unwatch': {
+      if (!watched) return { ok: true, why: 'nothing was being watched' };
+      const { tabId } = watched;
+      await chrome.debugger.detach({ tabId }).catch(() => undefined);
+      watched = null;
+      return { tabId, watching: false };
+    }
+    case 'network': {
+      if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
+      const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
+      const rows = watched.requests.filter((r) => (cmd.type ? r.type === cmd.type : true)).filter((r) => (filter ? filter.test(r.url || r.error || '') : true));
+      return { tabId: watched.tabId, seen: watched.requests.length, returned: rows.slice(-(cmd.limit || 80)).length,
+               rows: rows.slice(-(cmd.limit || 80)) };
+    }
+    case 'console': {
+      if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
+      const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
+      const pick = (list) => list.filter((r) => (filter ? filter.test(r.text || '') : true)).slice(-(cmd.limit || 60));
+      return { tabId: watched.tabId, console: pick(watched.console), errors: pick(watched.errors),
+               counts: { console: watched.console.length, errors: watched.errors.length } };
+    }
+    case 'style': {
+      // computed values, never a guess from a screenshot
+      const id = cmd.tabId || (await lastUsedTab());
+      const rows = await run(id, (spec) => {
+        const nodes = [...document.querySelectorAll(spec.selector)].slice(0, spec.limit || 5);
+        return nodes.map((el) => {
+          const cs = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          const props = spec.props && spec.props.length ? spec.props
+            : ['display', 'position', 'width', 'height', 'margin', 'padding', 'font', 'color', 'background-color', 'opacity', 'z-index', 'transition', 'animation', 'overflow', 'transform'];
+          const out = { box: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+                        tag: el.tagName.toLowerCase(), text: (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60) };
+          for (const p of props) out[p] = p === 'font' ? `${cs.fontSize}/${cs.lineHeight} ${cs.fontFamily.split(',')[0]}` : cs.getPropertyValue(p);
+          return out;
+        });
+      }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
+      return { tabId: id, nodes: rows };
+    }
     case 'status': {
       // refusals and cancelled downloads are part of the bridge's health, not noise
       const recentDownloads = (await chrome.downloads.search({ limit: 5, orderBy: ['-startTime'] }).catch(() => []))
@@ -532,6 +771,22 @@ async function handle(cmd) {
     case 'navigate': {
       // asking for a page we already have open costs nothing: do not reload it
       const norm = (u) => { try { const p = new URL(u); return p.origin + p.pathname.replace(/\/$/, '') + p.search; } catch { return u; } };
+      if (watched && opened.has(watched.tabId)) {
+        // the watcher is attached to one tab, so that tab is the one that navigates
+        await chrome.tabs.update(watched.tabId, { url: cmd.url }).catch(() => undefined);
+        const untilW = Date.now() + (cmd.timeout || 15000);
+        let stateW = 'timeout';
+        while (Date.now() < untilW) {
+          const t = await chrome.tabs.get(watched.tabId).catch(() => undefined);
+          if (!t) break;
+          if (t.status === 'complete') { stateW = 'complete'; break; }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        lastUsed.set(watched.tabId, Date.now());
+        const charsW = await run(watched.tabId, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
+        const titleW = (await chrome.tabs.get(watched.tabId).catch(() => ({}))).title;
+        return { tabId: watched.tabId, state: stateW, chars: charsW, title: titleW, watched: true };
+      }
       if (cmd.reuse !== false && agentWindow !== undefined) {
         const want = norm(cmd.url);
         const same = (await chrome.tabs.query({ windowId: agentWindow }))

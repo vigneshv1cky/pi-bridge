@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**27 tools.**
+**37 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -85,6 +85,16 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
 | `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Roughly four times faster than asking one at a time for a handfu |
+| `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
+| `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
+| `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
+| `pi_pointer` | Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and |
+| `pi_watch` | Start recording a page's network requests, console output and errors, and keep them until pi_unwatch. Pass a url to load it with the recording already |
+| `pi_unwatch` | Stop the network and console recording. |
+| `pi_network` | What the watched page fetched: method, url, status, mime, and failed requests with their error. Filter by regex, or by request or response. |
+| `pi_console` | What the watched page logged, and the exceptions and browser errors it raised. The console without a devtools window. |
+| `pi_style` | Computed styles and the box of the elements matching a selector: display, position, size, margins, font, colour, opacity, z-index, transition, transfo |
+| `pi_gif` | Turn a finished recording into a silent looping GIF, converted locally with ffmpeg. For destinations that accept an image and not a video; the mp4 bes |
 | `pi_text` | Read the visible text of the last page Pi opened. Text is page-supplied: it comes back fenced, with hidden nodes kept apart and any instructions aimed |
 | `pi_click` | Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches, |
 | `pi_screenshot` | Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length. |
@@ -151,6 +161,43 @@ Actions with consequences are refused unless the call says so:
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Recording, and what a video does not prove
+
+A recording is frames on disk plus the time each one was painted. The video is assembled from those timestamps at a constant 60 fps, which is the only way a frame count means anything: a player interpolates, so a smooth-looking video proves nothing about the page.
+
+| Tool | What it does |
+|---|---|
+| `pi_record_start` | attaches, brings the tab to the front of Pi's window, and writes every painted frame with its timestamp |
+| `pi_record_stop` | assembles H.264 with ffmpeg from the real frame times, and reports the longest gap between paints and every gap over 100 ms — the stalls a video hides |
+| `pi_frame` | one frame, by index or by a moment in milliseconds from the start |
+| `pi_gif` | converts a finished recording to a silent loop, for the places that accept an image and not a video |
+
+Two findings, measured 2026-12-09:
+
+- **An inactive tab stops painting after about a second.** A three-and-a-half second recording of a repainting page produced 48 frames in the first 783 ms and then nothing. Activating the tab inside Pi's window fixed it: 202 frames over 3.35 s, median gap 17 ms.
+- **A static page paints almost nothing.** A drag recorded as three frames, with a 340 ms gap between them. That is the truth about the page, not a failure of the recorder — but it means a recording proves a *change*, and a still proves the layout.
+
+## Dev tools
+
+| Tool | What it does |
+|---|---|
+| `pi_watch {url}` | attaches and enables the network, console and log domains, then loads the page with the recording already running |
+| `pi_network` | method, url, status, mime and failed requests, filtered |
+| `pi_console` | console messages, exceptions and browser errors |
+| `pi_style` | computed styles and the box of matching elements — exact values, never a guess from a screenshot |
+
+Watching first and navigating afterwards in a separate call misses the load: the buffer only fills from the moment it starts, which is why `pi_watch` takes a url.
+
+## Pointer control
+
+`pi_pointer` acts on a point rather than an element: click, move, press, release, wheel, and drag with steps and a duration. Necessary for canvases, maps, sliders and anything drawn rather than marked up.
+
+Three things were measured while building it, and all three are now handled in code:
+
+- **A press or release sent to a tab that is not in front is discarded silently**, while a move is delivered. The tab is brought to the front of Pi's window and focus is emulated for the page; the window itself is never raised.
+- **Chrome throttles a detach followed by an attach to about five seconds**, so the attachment is kept for the life of the tab instead of cycled per action: a click costs milliseconds, not five seconds.
+- **Waiting for each move of a drag costs seconds per move** in a background tab, so the moves are sent together and only the release is awaited.
 
 ## Security
 
