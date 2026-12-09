@@ -155,6 +155,16 @@ Downloads a page starts are attributed by tab id, then by the referring page, th
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
 
+## What the fixes for those fixes needed
+
+| What | Why |
+|---|---|
+| bodies are taken for data requests first (sixty of them) and other resources only to a dozen | the budget was spent on whichever images finished first, so a page of pictures left no room for the one JSON worth reading |
+| the last ten data bodies are mirrored with the watcher | a restored watcher used to answer `withBodies` with nothing, silently |
+| a frame is found by a binary search over one clock, and a bad moment is refused | the lookup mixed paint and arrival times and would answer with the last frame for anything it could not parse |
+| the address a tab is leaving is recorded **before** the navigation | reading it afterwards raced a fast redirect and reported timeout on a page that had loaded |
+| `pi_navigate` reports the address it ended on | a redirect lands elsewhere, and the reply said nothing about where |
+
 ## What the second review pass found in the first
 
 Two of these were critical and both were mine, written an hour earlier.

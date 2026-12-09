@@ -63,6 +63,8 @@ const server = http.createServer((req, res) => {
   if (url === '/frame.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(frame); }
   if (url === '/thanks.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>submitted</p>'); }
   if (url === '/file.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="file.csv"' }); return res.end('a,b\n1,2\n'); }
+  if (url === '/redirect') { res.writeHead(302, { location: '/thanks.html' }); return res.end(); }
+  if (url === '/json') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   res.writeHead(404).end('no');
 });
@@ -166,6 +168,17 @@ r = await call('pi_history', { direction: 'forward' });
 check('history: forward returns', r.raw.ok === true && r.raw.index === 1, r.text);
 r = await call('pi_handoff', {});
 check('handoff without confirm: refused', r.isError && r.raw.refused === 'focus', r.text);
+
+// 10e: a redirect counts as arrival, a replay says so, and a drop with files is screened
+r = await call('pi_navigate', { url: base + 'redirect' });
+check('a redirect resolves complete', r.raw.state === 'complete' && /thanks/.test(r.raw.url || ''), r.text);
+r = await call('pi_click', { selector: 'a[href="/thanks.html"]', idempotencyKey: 'rep1' });
+const first = r.text;
+await call('pi_history', { direction: 'back' }).catch(() => {});
+r = await call('pi_click', { selector: 'a[href="/thanks.html"]', idempotencyKey: 'rep1' });
+check('a replay is labelled', r.raw.replayed === true, JSON.stringify({ first: first.slice(0, 40), second: r.text.slice(0, 60) }));
+r = await call('pi_pointer', { action: 'drop', files: ['/etc/hosts'], x: 10, y: 10, confirm: true });
+check('a drop carrying a system file: refused', r.isError && r.raw.refused === 'upload', r.text);
 
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });

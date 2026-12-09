@@ -592,16 +592,22 @@ async function callTool(name, args = {}) {
     let index = null;
     if (args.at === 'last') index = null;
     else if (typeof args.at === 'number') index = args.at;
+    else if (typeof args.at === 'string' && /^\d+$/.test(args.at)) index = Number(args.at);
     else if (typeof args.at === 'string' && /ms$/.test(args.at)) {
       // nearest painted frame to a moment given in milliseconds from the start
       const want = Number(args.at.replace(/ms$/, ''));
+      if (!Number.isFinite(want) || want < 0) return { content: [{ type: 'text', text: 'at must be a moment like "840ms", an index, or last' }], isError: true };
       const idx = fs.existsSync(path.join(dir, 'index.json'))
         ? JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')) : (recording ? recording.frames : []);
       if (!idx.length) return { content: [{ type: 'text', text: 'no frames in ' + dir }], isError: true };
-      const base = idx[0].ts ? idx[0].ts * 1000 : idx[0].takenAt;
-      let best = idx[0];
-      for (const f of idx) { const t = (f.ts ? f.ts * 1000 : f.takenAt) - base; if (Math.abs(t - want) < Math.abs(((best.ts ? best.ts * 1000 : best.takenAt) - base) - want)) best = f; }
-      index = best.i;
+      // one clock, and a search over a sorted list rather than a scan that mixed two
+      const timed = idx.every((f) => Number(f.ts) > 0);
+      const base = timed ? idx[0].ts * 1000 : idx[0].takenAt;
+      const at = idx.map((f) => (timed ? f.ts * 1000 : f.takenAt) - base);
+      let lo = 0, hi = at.length - 1;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (at[mid] < want) lo = mid + 1; else hi = mid; }
+      const pick = (lo > 0 && Math.abs(at[lo - 1] - want) <= Math.abs(at[lo] - want)) ? lo - 1 : lo;
+      index = idx[pick].i;
     }
     const files = fs.readdirSync(dir).filter((f) => /^frame-\d+\.jpg$/.test(f)).sort();
     if (!files.length) return { content: [{ type: 'text', text: 'no frames in ' + dir }], isError: true };

@@ -5,6 +5,7 @@ const GROUP_TITLE = 'Pi';
 const IDLE_MS = 120000;          // a tab unused this long may be reused
 let agentWindow;
 let socket;
+const navFrom = new Map();       // tabId -> the url it was at before the navigation started
 const lastUsed = new Map();      // tabId -> ms
 const OPENED_STORE = 'openedTabs';
 const opened = new Set();        // tabs this extension created, mirrored to session storage
@@ -210,11 +211,13 @@ async function tabFor(url) {
   const win = await ensureWindow();
   const mine = await chrome.tabs.query({ windowId: win });
   const blank = mine.find(t => t.id && opened.has(t.id) && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
-  if (blank) { await chrome.tabs.update(blank.id, { url }); return blank.id; }
+  if (blank) { navFrom.set(blank.id, blank.url || 'about:blank'); await chrome.tabs.update(blank.id, { url }); return blank.id; }
   const idle = await idleTab();
-  if (idle) { await chrome.tabs.update(idle.id, { url }); return idle.id; }
-  const made = await chrome.tabs.create({ url, active: false, windowId: win });
+  if (idle) { navFrom.set(idle.id, idle.url || ''); await chrome.tabs.update(idle.id, { url }); return idle.id; }
+  const made = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
+  navFrom.set(made.id, 'about:blank');
   markOpened(made.id);
+  await chrome.tabs.update(made.id, { url });
   if (GROUPING) await groupIt(made.id);
   return made.id;
 }
@@ -278,7 +281,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === 'Network.requestWillBeSent') {
     pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'request',
       url: (params.request && params.request.url || '').slice(0, 400),
-      method: (params.request && params.request.method) || 'GET' }, 600);
+      method: (params.request && params.request.method) || 'GET',
+      kind: params.type || 'Other' }, 600);
   } else if (method === 'Network.responseReceived') {
     const r = params.response || {};
     pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'response',
@@ -287,12 +291,26 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'failed',
       error: params.errorText || 'failed' }, 600);
   } else if (method === 'Network.loadingFinished') {
-    // a body exists only while the page still holds it, so it is taken now
-    if (watched.bodies && watched.bodies.size < 40) {
-      cdp({ tabId: source.tabId }, 'Network.getResponseBody', { requestId: params.requestId }, 3000)
-        .then((b) => { if (b && b.body) watched.bodies.set(params.requestId, b.base64Encoded ? '' : b.body.slice(0, 200000)); })
-        .catch(() => undefined);
-    }
+    // a body exists only while the page still holds it, so it is taken now — and the
+    // data-bearing requests first, because the budget is smaller than a page's image count
+    if (!watched.bodies) return;
+    const meta = watched.requests.find((r) => r.id === params.requestId && r.type === 'request');
+    const kind = (meta && meta.kind) || 'Other';
+    const worth = /^(XHR|Fetch)$/.test(kind) || /\.(json|txt|csv)$/i.test((meta && meta.url) || '');
+    const budget = worth ? 60 : 12;
+    if (watched.bodies.size >= budget) return;
+    cdp({ tabId: source.tabId }, 'Network.getResponseBody', { requestId: params.requestId }, 3000)
+      .then((b) => {
+        if (!b || !b.body || b.base64Encoded) return;
+        const cut = b.body.length > 200000 ? b.body.slice(0, 200000) : b.body;
+        watched.bodies.set(params.requestId, { body: cut, kind, url: (meta && meta.url) || '' });
+        if (worth) {
+          watched.bodyMirror = watched.bodyMirror || [];
+          watched.bodyMirror.push({ id: params.requestId, kind, url: (meta && meta.url) || '', body: cut.slice(0, 20000) });
+          if (watched.bodyMirror.length > 10) watched.bodyMirror.shift();
+        }
+      })
+      .catch(() => undefined);
   } else if (method === 'Runtime.consoleAPICalled') {
     const text = (params.args || []).map((a) => (a.value !== undefined ? a.value : a.description || a.type)).join(' ');
     pushCapped(watched.console, { at: Date.now(), level: params.type || 'log', text: String(text).slice(0, 500) }, 400);
@@ -368,7 +386,8 @@ function saveWatchSoon() {
     watchSaveTimer = null;
     if (!watched) { chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); return; }
     chrome.storage.session.set({ [WATCH_STORE]: { tabId: watched.tabId,
-      requests: watched.requests.slice(-200), console: watched.console.slice(-120), errors: watched.errors.slice(-80) } })
+      requests: watched.requests.slice(-200), console: watched.console.slice(-120), errors: watched.errors.slice(-80),
+      bodyMirror: (watched.bodyMirror || []).slice(-10) } })
       .catch(() => undefined);
   }, 400);
 }
@@ -379,8 +398,10 @@ async function restoreWatch() {
   if (!kept || typeof kept.tabId !== 'number') return null;
   const tab = await chrome.tabs.get(kept.tabId).catch(() => null);
   if (!tab) { await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); return null; }
+  const bodies = new Map();
+  for (const b of kept.bodyMirror || []) bodies.set(b.id, { body: b.body, kind: b.kind, url: b.url, restored: true });
   watched = { tabId: kept.tabId, requests: kept.requests || [], console: kept.console || [], errors: kept.errors || [],
-              bodies: new Map(), restored: true };
+              bodies, bodyMirror: (kept.bodyMirror || []).slice(), restored: true };
   return watched;
 }
 
@@ -683,9 +704,11 @@ async function handle(cmd) {
       await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
       if (cmd.withBodies) {
+        // the body belongs to the response, not to the request that began it
         for (const r of watched.requests) {
+          if (r.type !== 'response') continue;
           const b = watched.bodies && watched.bodies.get(r.id);
-          if (b) r.body = b.slice(0, cmd.bodyLimit || 8000);
+          if (b) { r.body = String(b.body).slice(0, cmd.bodyLimit || 8000); r.bodyKind = b.kind; r.bodyRestored = !!b.restored; }
         }
       }
       const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
@@ -1434,7 +1457,7 @@ async function handle(cmd) {
       const wantUrl = (() => { try { const u = new URL(cmd.url); return u.origin + u.pathname.replace(/\/$/, '') + u.search; } catch { return cmd.url; } })();
       const there = (url) => { try { const u = new URL(url); return u.origin + u.pathname.replace(/\/$/, '') + u.search === wantUrl; } catch { return false; } };
       // a redirect lands somewhere else, so "moved away from where it was" counts as arrival
-      const beforeUrl = (await chrome.tabs.get(id).catch(() => ({}))).url || '';
+      const beforeUrl = navFrom.get(id) || (await chrome.tabs.get(id).catch(() => ({}))).url || '';
       const arrived = (url) => there(url) || (!!beforeUrl && !!url && url !== beforeUrl);
       const state = await new Promise((resolve) => {
         let done = false;
@@ -1452,7 +1475,9 @@ async function handle(cmd) {
       // text is a bonus: count it once, never wait on it
       const chars = await run(id, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
       lastUsed.set(id, Date.now());
-      return { tabId: id, state, chars, title: (await chrome.tabs.get(id)).title };
+      const finalTab = await chrome.tabs.get(id).catch(() => ({}));
+      // the address it ended on matters: a redirect lands somewhere else by design
+      return { tabId: id, state, chars, title: finalTab.title, url: finalTab.url };
     }
     case 'text': {
       const id = cmd.tabId || (await lastUsedTab());
