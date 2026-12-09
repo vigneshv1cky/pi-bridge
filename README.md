@@ -41,7 +41,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**53 tools.**
+**54 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -82,6 +82,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
 | `pi_eval` | Run one expression in the page and return its value. The isolated world is the default: a separate JavaScript world over the same DOM, so it can measu |
+| `pi_read_selection` | Read the text an app can copy, for the ones that paint their content and expose nothing to extraction: select in the app, run its own Copy, and return |
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
 | `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
 | `pi_diff` | Compare the page with a snapshot: the lines that appeared and the lines that vanished. Refuses when the tab has left the page the snapshot was taken o |
@@ -163,14 +164,16 @@ Data requests get sixty body slots and everything else twelve, because a page of
 
 `pi_type` normally takes a selector. Omit it — or pass `into: "focused"` — and the text is inserted into whatever holds the caret, through the browser's insert-text path rather than one key event per character.
 
-That matters for the two apps this was built against, measured 2026-12-09:
+**`pi_read_selection` reads what those apps can copy.** For a canvas grid or a painted document there is no DOM to extract, but the app's own Copy command knows the data: the tool opens its Edit menu, clicks Copy by exact label — `Copy as Markdown` would match a prefix — and returns the clipboard. Sheets takes a range and returns tab-separated cells; a Docs document is selected whole. No new permission, and it does replace whatever was on the owner's clipboard.
+
+Measured 2026-12-09 against the signed-in apps:
 
 | App | Click | Insert text | Read back |
 |---|---|---|---|
-| Google Sheets | a cell, by coordinate | **worked**, a whole string in one call | not through text or the tree: the grid is a canvas, so `pi_eval` or the formula bar |
-| Google Docs | the body | **worked**, a 64-character paragraph in one call | same: no text, no cells in the tree |
+| Google Sheets | a cell, by coordinate | **worked**, a whole string in one call | `pi_read_selection {range: "A1:B2"}` returns the cells tab-separated |
+| Google Docs | the body | **worked**, a 64-character paragraph in one call | `pi_read_selection` with the document selected returns the text |
 
-Both are driveable and neither is readable through the ordinary tools. Sheets also needs its Gemini promo dismissed first (a button by role and name) before a cell click lands.
+Neither is readable through `pi_text` or `pi_find` — the grid is a canvas, the document body is painted — which is why the copy route exists. Sheets also needs its Gemini promo dismissed first (a button by role and name) before a cell click lands.
 
 A latent bug fell out of this: key events sent the character on both the key-down and the character event, so every keystroke inserted twice — `Hello` arrived as `HHeelllloo`, and `B2` in the name box as `BB22`. The character is now sent once, verified on a plain input where one press yields exactly one `a`.
 

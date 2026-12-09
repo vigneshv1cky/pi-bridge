@@ -975,6 +975,90 @@ async function handle(cmd) {
       lastUsed.set(id, Date.now());
       return { tabId: id, ...out };
     }
+    case 'readSelection': {
+      // Canvas apps paint their content, so the DOM holds nothing to extract. Their own
+      // Copy command does know the data: ask the app to copy, then read the clipboard.
+      const id = cmd.tabId || (await lastUsedTab());
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      const url = (tab && tab.url) || '';
+      const app = cmd.app || (/spreadsheets/.test(url) ? 'sheets' : /\/document\//.test(url) ? 'docs' : 'other');
+
+      // Sheets: put the range in the name box so the selection is explicit
+      if (app === 'sheets' && cmd.range) {
+        const boxed = await run(id, (spec) => {
+          const box = document.querySelector('#t-name-box') || document.querySelector('.name-box');
+          if (!box) return false;
+          box.focus();
+          const r = document.createRange();
+          r.selectNodeContents(box);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+          return true;
+        }, [cmd]).catch(() => false);
+        if (boxed) {
+          await trustedKeys(id, String(cmd.range), true).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      if (app === 'docs' && cmd.selectAll !== false) {
+        // select the document body so Copy takes all of it
+        await withDebugger(id, async (target) => {
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 4, windowsVirtualKeyCode: 65 });
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 4, windowsVirtualKeyCode: 65 });
+        }).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+
+      // the app's own Edit > Copy, by exact label: "Copy as Markdown" also matches a prefix
+      const findItems = () => withDebugger(id, (target) => axMatches(target, { role: 'menuitem', limit: 40 })).catch(() => []);
+      const copyItem = async () => {
+        const items = await findItems();
+        return (Array.isArray(items) ? items : [])
+          .find((m) => /^Copy\b/i.test(m.name) && !/markdown/i.test(m.name)) || null;
+      };
+      const clickByName = async (want) => {
+        const items = await findItems();
+        const pick = (Array.isArray(items) ? items : []).find((m) => new RegExp('^' + want + '\\b').test(m.name));
+        if (!pick || !pick.box) return false;
+        await trustedClick(id, pick.box).catch(() => undefined);
+        return true;
+      };
+
+      // start from a closed menu: a menu left open from an earlier attempt would make the
+      // Edit click close it instead of open it
+      await withDebugger(id, async (target) => {
+        await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      }).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 150));
+
+      let copy = null;
+      for (let attempt = 0; attempt < 3 && !copy; attempt++) {
+        await clickByName('Edit');
+        for (let i = 0; i < 8 && !copy; i++) {
+          await new Promise((r) => setTimeout(r, 180));
+          copy = await copyItem();
+        }
+      }
+      if (!copy) return { tabId: id, ok: false, app, why: 'the Edit menu did not offer Copy' };
+      await trustedClick(id, copy.box).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 450));
+
+      // read it back through the page; a couple of tries, because the copy is asynchronous
+      let text = null, error = null;
+      for (let i = 0; i < 4 && text === null; i++) {
+        const got = await withDebugger(id, async (target) => cdp(target, 'Runtime.evaluate', {
+          expression: 'navigator.clipboard.readText()', awaitPromise: true, returnByValue: true,
+        })).catch((e) => ({ err: String(e.message || e) }));
+        if (got && got.err) error = got.err;
+        else if (got && got.result && typeof got.result.value === 'string') text = got.result.value;
+        if (text === null) await new Promise((r) => setTimeout(r, 250));
+      }
+      lastUsed.set(id, Date.now());
+      if (text === null) return { tabId: id, ok: false, app, copied: copy, why: 'the clipboard could not be read', error };
+      return { tabId: id, ok: true, app, copied: copy, chars: text.length, text: text.slice(0, cmd.limit || 20000) };
+    }
     case 'metrics': {
       const id = cmd.tabId || (await lastUsedTab());
       const out = await withDebugger(id, async (target) => {
