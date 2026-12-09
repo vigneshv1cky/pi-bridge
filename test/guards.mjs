@@ -232,6 +232,26 @@ r = await call('pi_intercept', { clear: true });
 check('clearing interception disarms the tab that was armed',
   Array.isArray(r.raw.disarmed) && r.raw.disarmed.includes(armedId), r.text);
 
+// 10h: the paths that broke because nothing exercised them
+await call('pi_navigate', { url: base + '?focus=1' });
+await new Promise((res) => setTimeout(res, 400));
+await call('pi_click', { selector: 'input[name=plain]' });
+r = await call('pi_type', { text: 'focused insert', into: 'focused' });
+check('focused insertion works without a selector', r.raw.ok === true && r.raw.inserted === 14, r.text);
+const typed = await call('pi_eval', { code: "document.querySelector('input[name=plain]').value", world: 'main', confirm: true });
+check('the text landed in the focused field', typed.raw.value === 'focused insert', typed.text);
+
+r = await call('pi_type', { text: 'x', submit: true, into: 'focused' });
+check('focused insertion that submits needs confirm', r.isError && r.raw.refused === 'submit', r.text);
+
+r = await call('pi_dialogs', {});
+check('the dialog log is readable', Array.isArray(r.raw.dialogs), r.text);
+
+await call('pi_navigate', { url: base + '?nomenu=1' });
+await new Promise((res) => setTimeout(res, 400));
+r = await call('pi_read_selection', { app: 'sheets' });
+check('a page with no menu refuses instead of returning a stale clipboard', r.isError && !r.raw.ok, r.text);
+
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });
 await new Promise((res) => setTimeout(res, 400));
