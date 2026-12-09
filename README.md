@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**37 tools.**
+**42 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -88,6 +88,11 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
 | `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
 | `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
+| `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
+| `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
+| `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
+| `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
+| `pi_diff` | Compare the page with a snapshot: the lines that appeared and the lines that vanished. Verification instead of re-reading and hoping. |
 | `pi_pointer` | Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and |
 | `pi_watch` | Start recording a page's network requests, console output and errors, and keep them until pi_unwatch. Pass a url to load it with the recording already |
 | `pi_unwatch` | Stop the network and console recording. |
@@ -161,6 +166,26 @@ Actions with consequences are refused unless the call says so:
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Targeting by name, and checking what changed
+
+A CSS selector is a guess about markup. On an app that builds its interface at runtime, the guess is usually wrong, which is why LinkedIn has been readable and not drivable. The accessibility tree answers a different question — the control's role and its visible name — and that answer does not depend on how the markup was generated.
+
+| Tool | What it does |
+|---|---|
+| `pi_find` | controls by role and name, each with a box; reports how many matched |
+| `pi_act` | clicks the one match, or types into it with confirm. More than one match is refused and listed as candidates |
+| `pi_snapshot` | remembers the visible text under a name |
+| `pi_diff` | the lines that appeared and the lines that vanished since that snapshot |
+| `pi_metrics` | task and script time, layout and style recalculations, node count, heap |
+
+Measured 2026-12-09 on a page built for the purpose:
+
+- `pi_find {role: "button", name: "save"}` returned `Save changes` with a box at 40,250; `pi_act` clicked it at 90,261.
+- A snapshot, one drag, and `pi_diff` returned exactly one line added (`value: 91`) and one removed (`value: 0`) — the drag's effect and nothing else.
+- The same drag moved `LayoutCount` 0 → 9, `RecalcStyleCount` 0 → 2, task time 0 → 11 ms.
+
+**The limit that matters:** the tree reports what the markup says, not what a person sees. A `<div>` with a click handler is `generic`, not a `button`, and no amount of finding will call it one. That is a property of the page — and, incidentally, exactly the accessibility defect that makes such a control invisible to a screen reader.
 
 ## Recording, and what a video does not prove
 

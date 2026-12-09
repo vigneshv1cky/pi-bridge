@@ -53,6 +53,7 @@ let proxyTo = null;   // set when another instance already owns the extension
 // A recording is frames on disk plus the times they were painted. The video is
 // assembled from those times, so a frame count means something.
 let recording = null;  // { session, dir, frames: [{ i, file, ts, takenAt, w, h }] }
+const snapshots = new Map();  // label -> page text taken before an action
 
 function frameFile(dir, i) { return path.join(dir, 'frame-' + String(i).padStart(5, '0') + '.jpg'); }
 
@@ -195,6 +196,23 @@ const TOOLS = [
   { name: 'pi_frame', description: 'Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually happened at one instant.',
     inputSchema: { type: 'object', properties: { at: { oneOf: [{ type: 'number' }, { type: 'string' }] },
       dir: { type: 'string', description: 'recording folder, when the recording is no longer current' } } } },
+  { name: 'pi_find', description: 'Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose markup is generated at runtime, where selectors match nothing. Reports how many matched, so an ambiguous name is visible before anything is clicked.',
+    inputSchema: { type: 'object', properties: {
+      role: { type: 'string', description: 'button, link, textbox, checkbox, slider, menuitem, tab' },
+      name: { type: 'string', description: 'visible label, matched case-insensitively as a substring' },
+      limit: { type: 'number' }, tabId: { type: 'number' } } } },
+  { name: 'pi_act', description: 'Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so a wrong click comes back as a question rather than a mistake.',
+    inputSchema: { type: 'object', properties: {
+      role: { type: 'string' }, name: { type: 'string' },
+      action: { type: 'string', enum: ['click', 'type'] }, text: { type: 'string' },
+      confirm: { type: 'boolean', description: 'required to type into a control, since typing can submit it' },
+      tabId: { type: 'number' } }, required: ['role', 'name'] } },
+  { name: 'pi_metrics', description: 'Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to see what that action cost.',
+    inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
+  { name: 'pi_snapshot', description: 'Remember the visible text of the page under a name, so the next action can be checked against it.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
+  { name: 'pi_diff', description: 'Compare the page with a snapshot: the lines that appeared and the lines that vanished. Verification instead of re-reading and hoping.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
   { name: 'pi_pointer', description: 'Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and anything a page draws instead of marking up. A drag presses, moves across steps with a duration, then releases, which is what a page samples.',
     inputSchema: { type: 'object', properties: {
       action: { type: 'string', enum: ['click', 'move', 'down', 'up', 'drag', 'wheel'] },
@@ -238,7 +256,7 @@ const TOOLS = [
 const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
-  pi_console: 'console', pi_style: 'style',
+  pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
   pi_read_many: 'readMany', pi_extract: 'extract', pi_wait_for: 'waitFor',
@@ -253,7 +271,8 @@ const seenGroupIds = new Set();
 
 async function callTool(name, args = {}) {
   const type = COMMAND[name];
-  const HANDLED_HERE = ['pi_status', 'pi_record_start', 'pi_record_stop', 'pi_frame', 'pi_gif'];
+  const HANDLED_HERE = ['pi_status', 'pi_record_start', 'pi_record_stop', 'pi_frame', 'pi_gif',
+                        'pi_snapshot', 'pi_diff'];
   if (type === undefined && !HANDLED_HERE.includes(name)) {
     return { content: [{ type: 'text', text: `unknown tool ${name}` }], isError: true };
   }
@@ -277,6 +296,33 @@ async function callTool(name, args = {}) {
       connected, port: PORT, uptimeSec: Math.round((Date.now() - STARTED) / 1000),
       extension: remote || 'no status reply',
     }) }] };
+  }
+  if (name === 'pi_snapshot') {
+    const label = String(args.name || 'default');
+    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true });
+    if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not read the page' }], isError: true };
+    const lines = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    snapshots.set(label, { lines, at: Date.now(), url: args.url || null });
+    return { content: [{ type: 'text', text: JSON.stringify({ saved: label, lines: lines.length,
+      note: 'pi_diff compares the page against this' }) }] };
+  }
+  if (name === 'pi_diff') {
+    const label = String(args.name || 'default');
+    const before = snapshots.get(label);
+    if (!before) return { content: [{ type: 'text', text: 'no snapshot called ' + label + ': call pi_snapshot first' }], isError: true };
+    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true });
+    if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not read the page' }], isError: true };
+    const after = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const count = (list) => list.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
+    const a = count(before.lines), b = count(after);
+    const added = [], removed = [];
+    for (const [line, n] of b) { const had = a.get(line) || 0; if (n > had) added.push(n - had > 1 ? `${line}  x${n - had}` : line); }
+    for (const [line, n] of a) { const has = b.get(line) || 0; if (n > has) removed.push(n - has > 1 ? `${line}  x${n - has}` : line); }
+    return { content: [{ type: 'text', text: JSON.stringify({ snapshot: label, takenMsAgo: Date.now() - before.at,
+      before: before.lines.length, after: after.length,
+      added: added.slice(0, 200), removed: removed.slice(0, 200),
+      addedCount: added.length, removedCount: removed.length,
+      note: 'line-level difference, order-insensitive' }) }] };
   }
   if (name === 'pi_record_start') {
     if (recording) return { content: [{ type: 'text', text: JSON.stringify({ refused: 'already recording', session: recording.session, dir: recording.dir }) }], isError: true };

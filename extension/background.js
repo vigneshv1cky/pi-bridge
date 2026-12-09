@@ -298,6 +298,40 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 // keys sent through the debugger are trusted: sites cannot tell them from the owner's
+// the accessibility tree, narrowed to what a caller asked for, with a box for each hit
+async function axMatches(target, spec) {
+  await cdp(target, 'Accessibility.enable').catch(() => undefined);
+  const { nodes } = await cdp(target, 'Accessibility.getFullAXTree');
+  const wantName = String(spec.name || '').toLowerCase();
+  const wantRole = String(spec.role || '').toLowerCase();
+  const hits = [];
+  for (const n of nodes || []) {
+    if (n.ignored) continue;
+    const role = ((n.role && n.role.value) || '').toLowerCase();
+    const name = ((n.name && n.name.value) || '');
+    if (!role) continue;
+    if (wantRole && !role.includes(wantRole)) continue;
+    if (wantName && !name.toLowerCase().includes(wantName)) continue;
+    hits.push({ role, name: name.slice(0, 90), backendNodeId: n.backendDOMNodeId,
+                disabled: !!(n.properties && n.properties.find((p) => p.name === 'disabled' && p.value && p.value.value)) });
+    if (hits.length >= (spec.limit || 20)) break;
+  }
+  for (const h of hits.slice(0, 8)) {
+    if (!h.backendNodeId) continue;
+    try {
+      const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId: h.backendNodeId });
+      const { result } = await cdp(target, 'Runtime.callFunctionOn', {
+        objectId: object.objectId, returnByValue: true,
+        functionDeclaration: 'function(){ this.scrollIntoView({block:"center",inline:"center"}); const r=this.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; }',
+      });
+      const box = result && result.value;
+      if (box && box.w && box.h) h.box = { x: box.x, y: box.y, width: box.w, height: box.h };
+      await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+    } catch { /* a node without a box is reported without one */ }
+  }
+  return hits;
+}
+
 // a command sent to a target that is no longer attached never settles, so every call
 // to the debugger carries a deadline and a stale attachment is cleared before attaching
 function cdp(target, method, params, ms = 8000) {
@@ -526,6 +560,55 @@ async function handle(cmd) {
         });
       }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
       return { tabId: id, nodes: rows };
+    }
+    case 'find': {
+      // the accessibility tree answers "the button called Next" without caring how the
+      // markup was generated, which is the question a runtime-built app defeats
+      const id = cmd.tabId || (await lastUsedTab());
+      const matches = await withDebugger(id, (target) => axMatches(target, cmd)).catch((e) => ({ why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      if (!Array.isArray(matches)) return { tabId: id, matches: [], why: matches.why };
+      return { tabId: id, count: matches.length, matches };
+    }
+    case 'act': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const matches = await withDebugger(id, (target) => axMatches(target, { ...cmd, limit: 6 })).catch((e) => ({ why: String(e.message || e) }));
+      if (!Array.isArray(matches)) return { tabId: id, ok: false, why: matches.why };
+      if (!matches.length) return { tabId: id, ok: false, why: 'nothing with that role and name' };
+      if (matches.length > 1) {
+        return { tabId: id, ok: false, why: 'ambiguous: ' + matches.length + ' match', candidates: matches.map((m) => ({ role: m.role, name: m.name })) };
+      }
+      const hit = matches[0];
+      if (!hit.box) return { tabId: id, ok: false, why: 'matched but has no box on screen', what: hit };
+      const action = cmd.action || 'click';
+      if (action === 'click') {
+        if (hit.disabled) return { tabId: id, ok: false, why: 'control is disabled', what: hit };
+        const done = await trustedClick(id, hit.box).catch((e) => ({ why: String(e.message || e) }));
+        return { tabId: id, ok: !done.why, action, what: { role: hit.role, name: hit.name }, ...done };
+      }
+      if (action === 'type') {
+        if (cmd.confirm !== true) return { tabId: id, ok: false, refused: 'submit', why: 'typing into a control can submit it', fix: 'call again with confirm: true' };
+        await trustedClick(id, hit.box).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 100));
+        const out = await trustedKeys(id, cmd.text || '', false).catch((e) => ({ why: String(e.message || e) }));
+        return { tabId: id, ok: !out.why, action, what: { role: hit.role, name: hit.name }, ...out };
+      }
+      return { tabId: id, ok: false, why: 'unknown action ' + action };
+    }
+    case 'metrics': {
+      const id = cmd.tabId || (await lastUsedTab());
+      const out = await withDebugger(id, async (target) => {
+        await cdp(target, 'Performance.enable').catch(() => undefined);
+        const m = await cdp(target, 'Performance.getMetrics');
+        const map = Object.fromEntries((m.metrics || []).map((x) => [x.name, x.value]));
+        const keep = ['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration',
+                      'LayoutCount', 'RecalcStyleCount', 'JSHeapUsedSize', 'Nodes', 'Documents', 'Frames'];
+        const picked = {};
+        for (const k of keep) if (map[k] !== undefined) picked[k] = Math.round(map[k] * 1000) / 1000;
+        return picked;
+      }).catch((e) => ({ why: String(e.message || e) }));
+      lastUsed.set(id, Date.now());
+      return { tabId: id, metrics: out };
     }
     case 'status': {
       // refusals and cancelled downloads are part of the bridge's health, not noise
