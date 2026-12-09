@@ -1024,6 +1024,32 @@ async function handle(cmd) {
       }
       return { removed, failed };
     }
+    case 'closeStray': {
+      // A reload forgets which tabs it opened, but not which group they sit in: Chrome
+      // keeps the group. A window is closed only when every tab in it is in a "Pi" group,
+      // so a window holding anything of the owner's is never touched.
+      const groups = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []);
+      const groupIds = new Set(groups.map((g) => g.id));
+      const windows = await chrome.windows.getAll({ populate: true });
+      const closed = [];
+      for (const w of windows) {
+        if (w.id === agentWindow) continue;
+        const tabs = w.tabs || [];
+        if (!tabs.length || !groupIds.size) continue;
+        const allOurs = tabs.every((t) => typeof t.groupId === 'number' && t.groupId !== -1 && groupIds.has(t.groupId));
+        if (!allOurs) continue;
+        const ids = tabs.map((t) => t.id);
+        // ungroup before closing, or Chrome saves the group as a chip in the bookmarks bar
+        await chrome.tabs.ungroup(ids).catch(() => undefined);
+        for (const tid of ids) { await chrome.tabs.remove(tid).catch(() => undefined); opened.delete(tid); }
+        const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
+        const groupsLeft = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length;
+        if (!left.length && !groupsLeft) await chrome.windows.remove(w.id).catch(() => undefined);
+        closed.push({ window: w.id, tabs: ids.length });
+      }
+      return { closed, closedCount: closed.length, windowsLeft: (await windowsWithPiGroup()).length,
+               note: 'only windows whose every tab was in a Pi group were closed' };
+    }
     case 'reset': {
       const closed = await sweep(undefined);
       if (agentWindow !== undefined) {

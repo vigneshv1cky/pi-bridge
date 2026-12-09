@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**48 tools.**
+**49 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -81,6 +81,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_bookmarks` | Search Chrome bookmarks by title or url, read only. Folders and individual entries both come back, marked. |
 | `pi_saved_groups` | List saved tab groups Chrome left in the bookmarks bar under an exact title. Reads only. |
 | `pi_saved_groups_delete` | Delete saved-group bookmarks by id. Refuses ids that were not returned by pi_saved_groups in this session. |
+| `pi_close_stray` | Close windows left behind by an earlier session, but only where every tab in the window sits in a Pi group — proof that the bridge opened it, which su |
 | `pi_reset` | Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups. |
 | `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
@@ -174,6 +175,12 @@ Every door to a click is guarded: by selector, by role and name, and by coordina
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Cleaning up after a reload
+
+A reload forgets which tabs it opened, but not which group they sit in — Chrome keeps the group. `pi_close_stray` closes a window only when **every tab in it is in a Pi group**, so proof survives the reload while a window holding anything of the owner's is never touched. It requires `confirm`, ungroups before closing so no chip lands in the bookmarks bar, and removes the window only once nothing is left in it.
+
+Verified 2026-12-09: two leftover windows (2 and 10 tabs) closed, `windowsLeft: 0`, and the window with the owner's 16 tabs untouched.
 
 ## The guard suite
 
