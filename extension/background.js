@@ -567,14 +567,20 @@ async function withDebugger(tabId, fn, opts = {}) {
     await cdp(target, 'Page.bringToFront').catch(() => undefined);
     await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
   }
-  try { return await fn(target); }
-  catch (e) {
-    // a dead attachment answers nothing, so drop it and let the next call attach afresh
-    if (/did not answer|not attached|no tab/i.test(String(e && e.message))) {
-      await chrome.debugger.detach(target).catch(() => undefined);
-      attachedTabs.delete(tabId);
-    }
-    throw e;
+  try {
+    return await fn(target);
+  } catch (e) {
+    const stale = /did not answer|not attached|no tab|not found/i.test(String(e && e.message));
+    // an expression that outlived its timeout is not a stale attachment: retrying it would
+    // detach the very session that is about to report the timeout
+    if (!stale || opts.retry === false) throw e;
+    // the record can outlive the attachment — a reload, a crash, a tab replaced under the
+    // same id — so it is dropped and the work is tried once more on a fresh attachment
+    await chrome.debugger.detach(target).catch(() => undefined);
+    attachedTabs.delete(tabId);
+    try { await chrome.debugger.attach(target, '1.3'); } catch { throw e; }
+    attachedTabs.add(tabId);
+    return await fn(target);
   }
 }
 
@@ -907,6 +913,54 @@ async function handle(cmd) {
         return { tabId: id, ok: !out.why, action, what: { role: hit.role, name: hit.name }, ...out };
       }
       return { tabId: id, ok: false, why: 'unknown action ' + action };
+    }
+    case 'eval': {
+      // Isolated by default: a separate JavaScript world over the same DOM, so an
+      // expression can measure and verify without touching the page's own globals or its
+      // functions. The main world runs with the page's authority and needs a yes.
+      const id = cmd.tabId || (await lastUsedTab());
+      const world = cmd.world === 'main' ? 'main' : 'isolated';
+      if (world === 'main' && cmd.confirm !== true) {
+        return { tabId: id, refused: 'eval', why: 'the main world runs with the page\'s own authority — cookies, fetch, storage', fix: 'call again with confirm: true, or use the isolated world' };
+      }
+      const out = await withDebugger(id, async (target) => {
+        let contextId;
+        if (world === 'isolated') {
+          const tree = await cdp(target, 'Page.getFrameTree');
+          const frameId = (tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.id) || null;
+          const made = await cdp(target, 'Page.createIsolatedWorld', { frameId, worldName: 'pi-eval-' + Date.now(), grantUniveralAccess: false });
+          contextId = made.executionContextId;
+        }
+        const r = await cdp(target, 'Runtime.evaluate', {
+          expression: String(cmd.code || 'undefined'),
+          contextId,
+          returnByValue: true,
+          awaitPromise: cmd.await !== false,
+          timeout: Math.max(100, Math.min(cmd.timeoutMs || 5000, 30000)),
+          userGesture: false,
+        }, Math.max(2000, (cmd.timeoutMs || 5000) + 6000));
+        if (r.exceptionDetails) {
+          const d = r.exceptionDetails;
+          return { ok: false, world, error: (d.exception && (d.exception.description || d.exception.value)) || d.text || 'exception',
+                   line: d.lineNumber, column: d.columnNumber };
+        }
+        const v = r.result || {};
+        let value = v.value;
+        if (v.type === 'object' && value === undefined && v.description) value = v.description;
+        if (typeof value === 'string' && value.length > (cmd.limit || 20000)) value = value.slice(0, cmd.limit || 20000);
+        return { ok: true, world, type: v.type || typeof value, value };
+      }).catch((e) => {
+        const msg = String(e.message || e);
+        // a stale attachment is retried inside withDebugger, so what reaches here as no
+        // answer is an expression that outlived its own timeout
+        if (/did not answer Runtime\.evaluate|Detached while handling/i.test(msg)) {
+          return { ok: false, world, timedOut: true,
+                   why: 'the expression did not finish within ' + (cmd.timeoutMs || 5000) + ' ms, and was terminated' };
+        }
+        return { ok: false, world, error: msg };
+      });
+      lastUsed.set(id, Date.now());
+      return { tabId: id, ...out };
     }
     case 'metrics': {
       const id = cmd.tabId || (await lastUsedTab());

@@ -41,7 +41,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**52 tools.**
+**53 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -81,6 +81,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_history` | Step back or forward through the tab's own history. Unlike a navigation this keeps the page state a filled form holds, because nothing is reloaded. |
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
+| `pi_eval` | Run one expression in the page and return its value. The isolated world is the default: a separate JavaScript world over the same DOM, so it can measu |
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
 | `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
 | `pi_diff` | Compare the page with a snapshot: the lines that appeared and the lines that vanished. Refuses when the tab has left the page the snapshot was taken o |
@@ -156,6 +157,19 @@ Recordings and their frames are written under `$TMPDIR/pi-record`, in folders cr
 
 Data requests get sixty body slots and everything else twelve, because a page of images should not crowd out the JSON worth reading. The last fifty data bodies are mirrored with the watcher, so a restored watcher can still answer.
 
+## Running JavaScript
+
+`pi_eval` runs one expression in the page and returns its value. The world it runs in is the whole question:
+
+| World | What it can reach | When |
+|---|---|---|
+| **isolated** (default) | the DOM, layout, timing — **not** the page's globals, functions, or storage. A separate JavaScript context over the same document | measuring and verifying: widths, computed values, counts, JSON assembled from the DOM |
+| **main** | everything the page itself can: cookies, `fetch` with credentials, `localStorage`, its own functions | needs `confirm: true`, because it runs with the page's authority |
+
+Verified 2026-12-09: `document.title` reads in the isolated world while the page's own `window` property reads `undefined`; the same property in the main world returns its value, and only after confirmation. An exception comes back as an error with its message; an expression that outlives its timeout is terminated and reported as `timedOut`.
+
+Two honest notes: the timeout is enforced by the browser, so a blocking loop is cut off rather than allowed to hang the tab; and a stale debugger attachment is retried once, which means a side-effecting expression could run twice — keep side effects out of `pi_eval` unless you need them.
+
 ## Pointing at things
 
 | Tool | What it does |
@@ -204,7 +218,7 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 37 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/guards.mjs` — 40 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
 ## Security

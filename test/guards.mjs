@@ -242,6 +242,14 @@ r = await call('pi_har', {});
 check('har: entries with urls', r.raw && r.raw.entries > 0 && r.raw.har.log.entries.every((e) => e.request.url), 'entries=' + (r.raw && r.raw.entries));
 await call('pi_unwatch');
 
+// eval runs in an isolated world by default, and the main world needs a yes
+r = await call('pi_eval', { code: 'document.title' });
+check('eval: isolated world reads the DOM', r.raw.ok === true && typeof r.raw.value === 'string', r.text);
+r = await call('pi_eval', { code: 'typeof window.__piGuardProbe' });
+check('eval: isolated world cannot see page globals', r.raw.value === 'undefined', r.text);
+r = await call('pi_eval', { code: 'window.__piGuardProbe', world: 'main' });
+check('eval: the main world needs confirm', r.isError && r.raw.refused === 'eval', r.text);
+
 // a page may not open the socket, even holding the token
 const socketRefusal = await new Promise((resolve) => {
   const ws = new WebSocket('ws://127.0.0.1:8791', ['pi-bridge.' + TOKEN], { headers: { Origin: 'https://evil.example' } });
