@@ -177,6 +177,21 @@ Downloads a page starts are attributed by tab id, then by the referring page, th
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
 
+## What a file and a url may be
+
+Two paths could take data off the machine, and both are now closed by rule rather than by a confirmation flag:
+
+| Rule | Why |
+|---|---|
+| An upload must sit inside `$TMPDIR` or `~/.pi-bridge/uploads` (extend with `PI_BRIDGE_UPLOAD_ROOTS`), and is refused outright if the path looks like credentials — `.ssh`, `.aws`, `.gnupg`, `.config`, `.netrc`, `.env`, `id_*`, `*.pem` | `confirm: true` is a flag the model can set; a page that asks for `~/.ssh/id_rsa` should hit a wall, not a question |
+| `file:`, `javascript:`, `data:`, `view-source:`, `chrome:` and non-blank `about:` are refused unless the call passes `allowLocal: true` | a local file is not a page, and reading one into the transcript is exfiltration by another name |
+| A recording folder must be inside `$TMPDIR/pi-record` and a GIF name is `[A-Za-z0-9_-]+` only | the folder and the name came from the caller, so both could point anywhere |
+| Recording folders are created `0700` | they hold screenshots of whatever was on screen |
+
+Verified 2026-12-09: `~/.ssh/id_rsa` refused as credentials, `/etc/hosts` refused as outside the roots, `file:///etc/hosts` refused and then allowed only with `allowLocal`, `/etc` refused as a recording folder, `../../x` refused as a name, and a new recording folder created `0700`. The guard suite carries the first three as assertions: 16/16.
+
+Window closing was tightened for the same reason: a blank window may be one the owner just opened, and a group titled "Pi" can be joined by hand, so neither is proof. Only the tab record — now mirrored across reloads — closes anything.
+
 ## Cleaning up after a reload
 
 The list of tabs the bridge opened is mirrored to session storage, so a reload no longer orphans its own tabs: `pi_close_stray` now trusts that record as well as the group title. For a window older than the record, `pi_close_window` closes it only when its tabs are **exactly** the urls given, and otherwise answers with what it actually holds.

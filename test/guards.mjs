@@ -135,6 +135,15 @@ check('interception: the request failed', /fetch failed/.test(tabTitle), 'title=
 await call('pi_intercept', { clear: true });
 await call('pi_unwatch');
 
+// 10b: a secret file cannot leave, and a local file cannot be opened
+r = await call('pi_upload', { selector: 'input[type=file]', files: ['/etc/hosts'], confirm: true });
+check('upload outside the roots: refused', r.isError && r.raw.refused === 'upload', r.text);
+const ssh = path.join(os.homedir(), '.ssh', 'id_ed25519');
+r = await call('pi_upload', { selector: 'input[type=file]', files: [ssh], confirm: true });
+check('upload of a key path: refused', r.isError && r.raw.refused === 'upload', r.text);
+r = await call('pi_navigate', { url: 'file:///etc/hosts' });
+check('file:// navigation: refused', r.isError && r.raw.refused === 'navigate', r.text);
+
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });
 await new Promise((res) => setTimeout(res, 400));

@@ -306,6 +306,47 @@ const COMMAND = {
   pi_type: 'type', pi_press: 'press', pi_signed_in: 'signedIn', pi_scroll: 'scroll',
 };
 
+// ---- what a file may be, before it can leave the machine ----------------------
+const UPLOAD_ROOTS = [os.tmpdir(), path.join(os.homedir(), '.pi-bridge', 'uploads')]
+  .concat(String(process.env.PI_BRIDGE_UPLOAD_ROOTS || '').split(':').filter(Boolean))
+  .map((p) => path.resolve(p));
+const SECRET_PATH = [/(^|\/)\.ssh(\/|$)/, /(^|\/)\.aws(\/|$)/, /(^|\/)\.gnupg(\/|$)/, /(^|\/)\.config(\/|$)/,
+  /(^|\/)\.netrc$/, /(^|\/)\.env(\.|$)/, /(^|\/)id_(rsa|ed25519|ecdsa|dsa)$/, /\.(pem|key|p12|pfx)$/i];
+
+function uploadRefusal(files) {
+  for (const raw of files) {
+    const abs = path.resolve(String(raw).replace(/^~(?=\/|$)/, os.homedir()));
+    if (SECRET_PATH.some((re) => re.test(abs))) return { refused: 'upload', file: abs, why: 'that path holds credentials' };
+    if (!fs.existsSync(abs)) return { refused: 'upload', file: abs, why: 'no such file' };
+    if (!UPLOAD_ROOTS.some((root) => abs === root || abs.startsWith(root + path.sep))) {
+      return { refused: 'upload', file: abs, why: 'outside the upload roots', roots: UPLOAD_ROOTS };
+    }
+  }
+  return null;
+}
+
+// ---- H2: a local file is not a page, and must be asked for explicitly ----------
+const BLOCKED_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
+
+function schemeRefusal(url) {
+  const u = String(url || '').trim();
+  if (!u) return null;
+  if (BLOCKED_SCHEME.test(u)) return { refused: 'navigate', url: u, why: 'that scheme reaches local files or runs script',
+    fix: 'pass allowLocal: true if this is deliberate' };
+  if (/^about:/i.test(u) && !/^about:blank$/i.test(u)) return { refused: 'navigate', url: u, why: 'that about: page is not a page' };
+  return null;
+}
+
+// ---- M3: a recording folder is one we made, and a name is a name ---------------
+function recordRoot() { return path.resolve(String(process.env.PI_BRIDGE_RECORD_ROOT || path.join(os.tmpdir(), 'pi-record'))); }
+
+function dirRefusal(dir) {
+  const abs = path.resolve(String(dir));
+  const root = recordRoot();
+  if (abs !== root && !abs.startsWith(root + path.sep)) return { refused: 'recording', dir: abs, why: 'outside the recordings root', root };
+  return null;
+}
+
 const STARTED = Date.now();
 const seenGroupIds = new Set();
 
@@ -367,8 +408,9 @@ async function callTool(name, args = {}) {
   if (name === 'pi_record_start') {
     if (recording) return { content: [{ type: 'text', text: JSON.stringify({ refused: 'already recording', session: recording.session, dir: recording.dir }) }], isError: true };
     const session = args.label ? String(args.label).replace(/[^a-z0-9-]+/gi, '-').slice(0, 40) + '-' + Date.now() : 'rec-' + Date.now();
-    const dir = path.join(os.tmpdir(), 'pi-record', session);
-    fs.mkdirSync(dir, { recursive: true });
+    const dir = path.join(recordRoot(), session);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(dir, 0o700); } catch { /* best effort on an existing folder */ }
     const r = await send({ type: 'recordStart', session, tabId: args.tabId, width: args.width, quality: args.quality });
     if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not start a recording' }], isError: true };
     recording = { session, dir, frames: [], started: Date.now(), tabId: r.result.tabId };
@@ -412,6 +454,13 @@ async function callTool(name, args = {}) {
   if (name === 'pi_gif') {
     const dir = args.dir || (recording && recording.dir);
     if (!dir) return { content: [{ type: 'text', text: 'no recording: pass dir from pi_record_stop' }], isError: true };
+    if (args.dir) {
+      const why = dirRefusal(args.dir);
+      if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
+    }
+    if (args.name && !/^[a-zA-Z0-9_-]+$/.test(args.name)) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'name', name: args.name, why: 'letters, digits, dash and underscore only' }) }], isError: true };
+    }
     const src = path.join(dir, 'recording.mp4');
     if (!fs.existsSync(src)) return { content: [{ type: 'text', text: 'no recording.mp4 in ' + dir }], isError: true };
     const out = path.join(dir, (args.name || 'recording') + '.gif');
@@ -428,6 +477,10 @@ async function callTool(name, args = {}) {
   if (name === 'pi_frame') {
     if (!recording && !args.dir) return { content: [{ type: 'text', text: 'no recording: pass dir from pi_record_stop' }], isError: true };
     const dir = args.dir || recording.dir;
+    if (args.dir) {
+      const why = dirRefusal(args.dir);
+      if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
+    }
     let index = null;
     if (args.at === 'last') index = null;
     else if (typeof args.at === 'number') index = args.at;
@@ -447,6 +500,19 @@ async function callTool(name, args = {}) {
     const chosen = index === null ? files.at(-1) : files.find((f) => Number(f.match(/\d+/)[0]) === index) || files.at(-1);
     const data = fs.readFileSync(path.join(dir, chosen)).toString('base64');
     return { content: [{ type: 'image', data, mimeType: 'image/jpeg' }] };
+  }
+  if (name === 'pi_upload') {
+    const files = args.files || (args.file ? [args.file] : []);
+    const why = files.length ? uploadRefusal(files) : null;
+    if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
+  }
+  if (!args.allowLocal) {
+    const urls = name === 'pi_read_many' ? (args.urls || [])
+      : ['pi_navigate', 'pi_collect', 'pi_json'].includes(name) ? [args.url || args.startUrl].filter(Boolean) : [];
+    for (const u of (Array.isArray(urls) ? urls : [urls])) {
+      const why = schemeRefusal(u);
+      if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
+    }
   }
   if (name === 'pi_close_window' && args.confirm !== true) {
     return { content: [{ type: 'text', text: JSON.stringify({ refused: 'close', why: 'closing a window needs confirm: true' }) }], isError: true };

@@ -190,7 +190,12 @@ async function idleTab() {
   return tabs.find(t => t.id && opened.has(t.id) && now - (lastUsed.get(t.id) || 0) >= IDLE_MS);
 }
 
+const LOCAL_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
+
 async function tabFor(url) {
+  // the same refusal the server makes, in case anything reaches the extension directly
+  // a deliberate exception is passed down as allowLocal; anything else is refused here too
+  if (tabFor.allowLocal !== true && LOCAL_SCHEME.test(String(url || '').trim())) throw new Error('that scheme reaches local files or runs script');
   // make sure the window exists first, so its seed about:blank tab can be used rather than stranded
   const win = await ensureWindow();
   const mine = await chrome.tabs.query({ windowId: win });
@@ -1068,8 +1073,8 @@ async function handle(cmd) {
         if (w.id === agentWindow) continue;
         const tabs = w.tabs || [];
         if (!tabs.length || !groupIds.size) continue;
-        const allOurs = tabs.every((t) => opened.has(t.id) ||
-          (typeof t.groupId === 'number' && t.groupId !== -1 && groupIds.has(t.groupId)));
+        // the group title can be copied or joined by hand, so only the tab record proves it
+        const allOurs = tabs.every((t) => opened.has(t.id));
         if (!allOurs) continue;
         const ids = tabs.map((t) => t.id);
         // ungroup before closing, or Chrome saves the group as a chip in the bookmarks bar
@@ -1103,8 +1108,9 @@ async function handle(cmd) {
       const all = await chrome.windows.getAll({ populate: true }).catch(() => []);
       for (const w of all) {
         const tabs = w.tabs || [];
-        const blankOnly = tabs.length > 0 && tabs.every((t) => (t.url || '') === 'about:blank' || (t.pendingUrl || '') === 'about:blank');
-        if (blankOnly && !w.focused) { await chrome.windows.remove(w.id).catch(() => undefined); swept++; }
+        // a blank window may be one the owner just opened, so only our own tabs count
+        const ours = tabs.length > 0 && tabs.every((t) => opened.has(t.id));
+        if (ours && !w.focused) { await chrome.windows.remove(w.id).catch(() => undefined); swept++; }
       }
       return { strayWindowsClosed: closed, blankWindowsSwept: swept, windowsLeft: (await windowsWithPiGroup()).length };
     }
@@ -1253,6 +1259,7 @@ async function handle(cmd) {
       return { results };
     }
     case 'navigate': {
+      tabFor.allowLocal = cmd.allowLocal === true;
       // asking for a page we already have open costs nothing: do not reload it
       const norm = (u) => { try { const p = new URL(u); return p.origin + p.pathname.replace(/\/$/, '') + p.search; } catch { return u; } };
       if (watched && opened.has(watched.tabId)) {
