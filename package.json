@@ -23,6 +23,6 @@
     "browser-mcp"
   ],
   "scripts": {
-    "test": "node test/guards.mjs"
+    "test": "node test/guards.mjs && node test/parity.mjs"
   }
 }

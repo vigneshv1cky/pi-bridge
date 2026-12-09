@@ -118,30 +118,6 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_close_all` | Close every tab Pi opened and remove its window. |
 <!-- tools:end -->
 
-## From a shell
-
-```
-~/dotfiles/tools/pi-bridge/pb pi_status
-~/dotfiles/tools/pi-bridge/pb pi_navigate '{"url":"https://example.com"}'
-```
-
-`pb` posts to a long-lived server on `127.0.0.1:8792` if one is running, and otherwise makes a one-off stdio call — a background process started from a shell dies with that shell, so the fallback is not optional. The extension socket is `127.0.0.1:8791`; a second server proxies to the first instead of failing.
-
-## Tools
-
-| Tool | Does |
-|---|---|
-| Group | Tools |
-|---|---|
-| **Navigate** | `pi_navigate` (reuses an open tab, ignores a trailing slash), `pi_wait_for`, `pi_scroll` (moves the real scroll container and reports how much the page grew) |
-| **Read** | `pi_text` (optionally across every frame), `pi_extract` (selectors in, rows out, shadow roots included), `pi_read_many` (parallel), `pi_json` (each body kept with its url, status and type), `pi_signed_in` (login wall or signed-in page) |
-| **Act** | `pi_click`, `pi_type` (trusted click, then trusted keys), `pi_press` (any key, with modifiers) |
-| **Files** | `pi_download` (saves and reports path and size), `pi_upload` (sets a file input, the only way a browser allows it) |
-| **Capture** | `pi_screenshot` (viewport or full page at half scale) |
-| **Lists** | `pi_collect` (paginated walk) |
-| **Windows** | `pi_inventory`, `pi_tabs`, `pi_closed`, `pi_restore`, `pi_close`, `pi_close_all`, `pi_reset`, `pi_status` |
-| **Bookmarks** | `pi_saved_groups`, `pi_saved_groups_delete` (exact title, whitelisted ids) |
-
 ## Guarantees, by construction
 
 - The window is created with `focused: false` and never raised.
@@ -178,6 +154,27 @@ Every door to a click is guarded: by selector, by role and name, and by coordina
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Retries, choosers, bodies and real drags
+
+| Addition | What it changes | Verified |
+|---|---|---|
+| `idempotencyKey` on any call | a retry after a dropped socket returns the first reply instead of acting twice; the journal keeps the last 64 replies for five minutes | three clicks with one key left the counter at **1** |
+| `pi_upload {arm: true}` | waits for the next file dialog and fills it by the node the browser reports, so an input created on click, or inside a frame, is reachable | the page read the chosen file's name |
+| bodies captured at load | the watcher takes each response body when it finishes loading, so `pi_network {withBodies: true}` and the HAR have payloads the page has since forgotten | `index.html` and `api/orders` bodies returned |
+| `pi_pointer {action: "drop"}` | a real HTML5 drop: `dragEnter`, `dragOver` and `drop` carrying a `DataTransfer`, which mouse events can never produce | the page reported `dropped: text/plain` |
+
+Also from the same reviews: readiness now comes from the browser's own tab-updated event instead of injecting a script every 50 ms, and the paginated collector waits for the rows to change rather than sleeping a fixed 900 ms — a slow page used to return the previous page's rows as if they were new.
+
+## Parity, and what it catches
+
+```
+node test/parity.mjs
+```
+
+Five assertions, instant, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type` (the collision that made a filter defeat its own query), and the README table matches the source exactly. It found a duplicated section in the README on its first run.
+
+`npm test` now runs the guard suite and the parity check: 22/22 and 5/5.
 
 ## Bugs found by review, and fixed
 

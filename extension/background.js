@@ -65,6 +65,7 @@ const cleanText = (t) => String(t || '').replace(/[\u200B-\u200D\u2060\uFEFF\u00
 let armedDownloads = 0;
 const blockedDownloads = [];
 const lastInForm = new Map();   // tabId -> whether the last click landed on a form control
+let pendingChooser = null;   // { files } armed by pi_upload, filled when the dialog opens
 let lastActionAt = 0;   // when the last bridge command ran, for downloads with no tab and no referrer
 const downloadEvents = [];
 chrome.downloads.onCreated.addListener(async (item) => {
@@ -284,6 +285,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === 'Network.loadingFailed') {
     pushCapped(watched.requests, { id: params.requestId, at: Date.now(), type: 'failed',
       error: params.errorText || 'failed' }, 600);
+  } else if (method === 'Network.loadingFinished') {
+    // a body exists only while the page still holds it, so it is taken now
+    if (watched.bodies.size < 40) {
+      cdp({ tabId: source.tabId }, 'Network.getResponseBody', { requestId: params.requestId }, 3000)
+        .then((b) => { if (b && b.body) watched.bodies.set(params.requestId, b.base64Encoded ? '' : b.body.slice(0, 200000)); })
+        .catch(() => undefined);
+    }
   } else if (method === 'Runtime.consoleAPICalled') {
     const text = (params.args || []).map((a) => (a.value !== undefined ? a.value : a.description || a.type)).join(' ');
     pushCapped(watched.console, { at: Date.now(), level: params.type || 'log', text: String(text).slice(0, 500) }, 400);
@@ -311,7 +319,18 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 // ---- interception: fail, slow or redirect a request the page makes -----------
 let interceptRules = [];          // { pattern: RegExp, action: 'fail'|'delay'|'redirect', to, delayMs }
 
-chrome.debugger.onEvent.addListener((source, method, params) => {
+chrome.debugger.onEvent.addListener(async (source, method, params) => {
+  if (method === 'Page.fileChooserOpened' && pendingChooser) {
+    const target = { tabId: source.tabId };
+    const files = pendingChooser.files;
+    pendingChooser = null;
+    try {
+      await cdp(target, 'DOM.setFileInputFiles', { files, backendNodeId: params.backendNodeId });
+      pendingChooser = { files, done: files.length };
+    } catch (e) { pendingChooser = { files, error: String(e.message || e) }; }
+    await cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
+    return;
+  }
   if (method !== 'Fetch.requestPaused' || !interceptRules.length) return;
   const url = (params.request && params.request.url) || '';
   const rule = interceptRules.find((r) => r.pattern.test(url));
@@ -583,6 +602,14 @@ async function handle(cmd) {
           await fire('mouseWheel', start.x, start.y, { button: 'none', deltaX: cmd.deltaX || 0, deltaY: cmd.deltaY || -300 });
           return { wheel: cmd.deltaY || -300 };
         }
+        if (action === 'drop') {
+          const items = (cmd.items || [{ mimeType: 'text/plain', data: cmd.text || 'dropped' }]);
+          for (const type of ['dragEnter', 'dragOver', 'drop']) {
+            await cdp(target, 'Input.dispatchDragEvent', { type, x: Math.round(start.x), y: Math.round(start.y),
+              data: { items, files: cmd.files || [], dragOperationsMask: 1 } });
+          }
+          return { dropped: items.length, at: start };
+        }
         if (action === 'drag') {
           const to = cmd.to || {};
           const steps = Math.max(2, Math.min(120, cmd.steps || 16));
@@ -614,7 +641,7 @@ async function handle(cmd) {
     case 'watch': {
       const id = cmd.tabId || (await lastUsedTab());
       if (watched) return { ok: false, why: 'already watching tab ' + watched.tabId, tabId: watched.tabId };
-      watched = { tabId: id, requests: [], console: [], errors: [] };
+      watched = { tabId: id, requests: [], console: [], errors: [], bodies: new Map() };
       // through withDebugger, so an attachment the click path already holds is reused
       await withDebugger(id, async (target) => {
         for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
@@ -647,6 +674,12 @@ async function handle(cmd) {
     case 'network': {
       await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
+      if (cmd.withBodies) {
+        for (const r of watched.requests) {
+          const b = watched.bodies && watched.bodies.get(r.id);
+          if (b) r.body = b.slice(0, cmd.bodyLimit || 8000);
+        }
+      }
       const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
       // 'type' is the command name in this protocol, so the filter is called 'kind'
       const rows = watched.requests.filter((r) => (cmd.kind ? r.type === cmd.kind : true)).filter((r) => (filter ? filter.test(r.url || r.error || '') : true));
@@ -1310,7 +1343,18 @@ async function handle(cmd) {
           return true;
         }, [cmd.nextSelector]).catch(() => false);
         if (!moved) break;
-        await new Promise(r => setTimeout(r, cmd.delayMs || 900));
+        // the swap usually lands in a tenth of the old fixed wait, and on a slow page it
+        // has not landed at all: resolve when the content actually changes, delayMs as a ceiling
+        await run(id, async (spec) => {
+          const read = () => { const el = document.querySelector(spec.sel); return el ? el.innerText.length : 0; };
+          const start = read();
+          const until = Date.now() + (spec.ms || 900);
+          while (Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 60));
+            if (read() !== start) return true;
+          }
+          return false;
+        }, { sel: cmd.container, ms: cmd.delayMs || 900 }).catch(() => undefined);
       }
       lastUsed.set(id, Date.now());
       return { tabId: id, pages, count: rows.length, rows: rows.slice(0, cmd.limit || 300) };
@@ -1361,20 +1405,22 @@ async function handle(cmd) {
         if (same) { lastUsed.set(same.id, Date.now()); return { tabId: same.id, state: 'reused', title: same.title }; }
       }
       const id = await tabFor(cmd.url);
-      const origin = (() => { try { return new URL(cmd.url).origin; } catch { return ''; } })();
       const want = cmd.wait || 'interactive';
-      const until = Date.now() + (cmd.timeout || 15000);
-      let state = 'timeout';
-      // readiness from the tab itself: no injected script, so about:blank or a blocked
-      // page cannot make this loop run out its full timeout
-      while (Date.now() < until) {
-        const t = await chrome.tabs.get(id).catch(() => undefined);
-        if (t && (t.url || '').startsWith(origin)) {
-          if (want === 'loading') { state = 'committed'; break; }
-          if (t.status === 'complete') { state = 'complete'; break; }
-        }
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      const deadline = cmd.timeout || 15000;
+      // the browser says when the tab is done; polling injected script costs a round trip
+      // per attempt and cannot see a page that refuses injection at all
+      const state = await new Promise((resolve) => {
+        let done = false;
+        const finish = (s2) => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(onUpdate); clearTimeout(timer); resolve(s2); } };
+        const onUpdate = (tabId, info) => {
+          if (tabId !== id) return;
+          if (want === 'loading' && info.status === 'loading') finish('committed');
+          if (info.status === 'complete') finish('complete');
+        };
+        chrome.tabs.onUpdated.addListener(onUpdate);
+        const timer = setTimeout(() => finish('timeout'), deadline);
+        chrome.tabs.get(id).then((t) => { if (t && t.status === 'complete') finish('complete'); }).catch(() => undefined);
+      });
       // text is a bonus: count it once, never wait on it
       const chars = await run(id, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
       lastUsed.set(id, Date.now());
@@ -1513,6 +1559,17 @@ async function handle(cmd) {
     case 'upload': {
       const id = cmd.tabId || (await lastUsedTab());
       const files = cmd.files || (cmd.file ? [cmd.file] : []);
+      // a chooser that only exists after a click cannot be found by selector: arm the
+      // interception and let the dialog report the node to fill
+      if (cmd.arm === true) {
+        if (cmd.confirm !== true) return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };
+        pendingChooser = { files };
+        await withDebugger(id, async (target) => {
+          await cdp(target, 'Page.enable').catch(() => undefined);
+          await cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: true });
+        }).catch(() => undefined);
+        return { tabId: id, armed: true, files, note: 'the next click that opens a file dialog will be filled with these' };
+      }
       if (!files.length) return { tabId: id, ok: false, why: 'no files given' };
       if (cmd.confirm !== true) {
         return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };

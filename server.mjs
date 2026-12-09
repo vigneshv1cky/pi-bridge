@@ -152,6 +152,7 @@ const TOOLS = [
       required: ['selector'] } },
   { name: 'pi_upload', description: 'Set files on a file input by path. Only the browser can do this; a script cannot. Refused without confirm, because a file leaves the machine.',
     inputSchema: { type: 'object', properties: {
+      arm: { type: 'boolean', description: 'wait for the next file dialog to open, then fill it: for inputs created on click or inside a frame' },
       selector: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
       file: { type: 'string' }, tabId: { type: 'number' },
       confirm: { type: 'boolean', description: 'required to submit a form, upload a file or write a download; without it the call is refused rather than performed' } }, required: ['selector'] } },
@@ -283,7 +284,11 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
   { name: 'pi_pointer', description: 'Act on a point rather than an element: click, move, press, release, wheel, or drag from one point to another in steps. For canvases, maps, sliders and anything a page draws instead of marking up. A drag presses, moves across steps with a duration, then releases, which is what a page samples.',
     inputSchema: { type: 'object', properties: {
-      action: { type: 'string', enum: ['click', 'move', 'down', 'up', 'drag', 'wheel'] },
+      action: { type: 'string', enum: ['click', 'move', 'down', 'up', 'drag', 'drop', 'wheel'] },
+      items: { type: 'array', description: 'for drop: [{mimeType, data}] put into the DataTransfer',
+        items: { type: 'object', properties: { mimeType: { type: 'string' }, data: { type: 'string' } } } },
+      files: { type: 'array', items: { type: 'string' }, description: 'for drop: file paths to place on the target' },
+      text: { type: 'string', description: 'for drop: shorthand for text/plain data' },
       x: { type: 'number' }, y: { type: 'number' },
       selector: { type: 'string', description: 'optional: use this element\'s centre instead of x and y' },
       to: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, description: 'for drag: where to release' },
@@ -297,7 +302,8 @@ const TOOLS = [
       settle: { type: 'number', description: 'ms to wait after load for late requests, 600 by default' } } } },
   { name: 'pi_unwatch', description: 'Stop the network and console recording.', inputSchema: { type: 'object', properties: {} } },
   { name: 'pi_network', description: 'What the watched page fetched: method, url, status, mime, and failed requests with their error. Filter by regex, or by request or response.',
-    inputSchema: { type: 'object', properties: { filter: { type: 'string' }, kind: { type: 'string', enum: ['request', 'response', 'failed'], description: 'only this kind of entry; called kind because type is the command name in this protocol' }, limit: { type: 'number' } } } },
+    inputSchema: { type: 'object', properties: { withBodies: { type: 'boolean', description: 'attach the response body captured when it finished loading' },
+      bodyLimit: { type: 'number' }, filter: { type: 'string' }, kind: { type: 'string', enum: ['request', 'response', 'failed'], description: 'only this kind of entry; called kind because type is the command name in this protocol' }, limit: { type: 'number' } } } },
   { name: 'pi_console', description: 'What the watched page logged, and the exceptions and browser errors it raised. The console without a devtools window.',
     inputSchema: { type: 'object', properties: { filter: { type: 'string' }, limit: { type: 'number' } } } },
   { name: 'pi_style', description: 'Computed styles and the box of the elements matching a selector: display, position, size, margins, font, colour, opacity, z-index, transition, transform. Exact values from the live DOM, never a guess from a screenshot.',
@@ -412,6 +418,24 @@ function redactUrl(url) {
     if (u.username || u.password) { u.username = ''; u.password = ''; touched = true; }
     return touched ? u.toString() : raw;
   } catch { return raw; }
+}
+
+// ---- A: a retry must not repeat the action --------------------------------------
+// A dropped socket invites a retry, and nothing downstream can tell a retry from a
+// second intent. A caller that supplies idempotencyKey gets the first reply again.
+const journal = new Map();   // key -> { at, reply }
+const JOURNAL_MS = 5 * 60 * 1000;
+
+function journalGet(key) {
+  const kept = journal.get(key);
+  if (!kept) return null;
+  if (Date.now() - kept.at > JOURNAL_MS) { journal.delete(key); return null; }
+  return kept.reply;
+}
+
+function journalPut(key, reply) {
+  journal.set(key, { at: Date.now(), reply });
+  if (journal.size > 64) journal.delete(journal.keys().next().value);
 }
 
 const STARTED = Date.now();
@@ -593,6 +617,11 @@ async function callTool(name, args = {}) {
     const bad = (args.ids || []).filter((id) => !seenGroupIds.has(id));
     if (bad.length) return { content: [{ type: 'text', text: `refused, not from a listing: ${bad.join(', ')}` }], isError: true };
   }
+  const key = args.idempotencyKey ? name + '|' + String(args.idempotencyKey) : null;
+  if (key) {
+    const kept = journalGet(key);
+    if (kept) return { ...kept, content: kept.content.map((c) => ({ ...c })) };
+  }
   let reply;
   // the command name must win: an argument called type would otherwise become the command
   reply = await send({ ...args, type }, deadlineFor(name, args));
@@ -657,6 +686,7 @@ async function callTool(name, args = {}) {
   }
   const out = { content: [{ type: 'text', text: JSON.stringify(payload) }] };
   if (payload.refused) out.isError = true;
+  if (key) journalPut(key, out);
   return out;
 }
 
