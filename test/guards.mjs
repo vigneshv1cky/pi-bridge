@@ -180,6 +180,26 @@ check('a replay is labelled', r.raw.replayed === true, JSON.stringify({ first: f
 r = await call('pi_pointer', { action: 'drop', files: ['/etc/hosts'], x: 10, y: 10, confirm: true });
 check('a drop carrying a system file: refused', r.isError && r.raw.refused === 'upload', r.text);
 
+// 10f: four facts that used to be reported wrongly
+r = await call('pi_watch', { url: 'file:///etc/hosts' });
+check('the watcher refuses a local file', r.isError && r.raw.refused === 'navigate', r.text);
+
+await call('pi_navigate', { url: base + '?diff=1' });
+await call('pi_snapshot', { name: 'proof' });
+await call('pi_click', { selector: 'a[href="/thanks.html"]' });
+await new Promise((res) => setTimeout(res, 500));
+r = await call('pi_diff', { name: 'proof' });
+check('a diff across pages is refused', r.isError && r.raw.refused === 'diff', r.text);
+
+await call('pi_navigate', { url: base + '?int=1' });
+const armed = await call('pi_tabs');
+const armedId = ((armed.raw.tabs || [])[0] || {}).id;
+await call('pi_intercept', { pattern: 'api', action: 'fail', tabId: armedId });
+await call('pi_navigate', { url: base + '?int=2' });
+r = await call('pi_intercept', { clear: true });
+check('clearing interception disarms the tab that was armed',
+  Array.isArray(r.raw.disarmed) && r.raw.disarmed.includes(armedId), r.text);
+
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });
 await new Promise((res) => setTimeout(res, 400));
@@ -191,6 +211,15 @@ await call('pi_watch', { url: base + '?har=1', settle: 600 });
 r = await call('pi_har', {});
 check('har: entries with urls', r.raw && r.raw.entries > 0 && r.raw.har.log.entries.every((e) => e.request.url), 'entries=' + (r.raw && r.raw.entries));
 await call('pi_unwatch');
+
+// a recording whose tab goes away must say so rather than assemble a film of the part
+await call('pi_navigate', { url: base + '?rec=1' });
+await call('pi_record_start', { label: 'lost-check' });
+await new Promise((res) => setTimeout(res, 700));
+await call('pi_close_all');
+await new Promise((res) => setTimeout(res, 800));
+r = await call('pi_record_stop', {});
+check('a recording cut short is reported lost', r.isError && r.raw.lost === true, r.text);
 
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');

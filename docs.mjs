@@ -20,9 +20,17 @@ const lines = [
 ];
 
 const readme = new URL('README.md', import.meta.url);
-let text = fs.readFileSync(readme, 'utf8');
+const original = fs.readFileSync(readme, 'utf8');
 const START = '<!-- tools:start -->', END = '<!-- tools:end -->';
-if (!text.includes(START)) { console.error('README has no tools:start marker'); process.exit(1); }
-text = text.slice(0, text.indexOf(START) + START.length) + '\n' + lines.join('\n') + '\n' + text.slice(text.indexOf(END));
+if (!original.includes(START)) { console.error('README has no tools:start marker'); process.exit(1); }
+const text = original.slice(0, original.indexOf(START) + START.length) + '\n' + lines.join('\n') + '\n' + original.slice(original.indexOf(END));
+
+// --check: fail when the README is not what this would write, so a drifted description
+// or a hand-edited row cannot pass as generated
+if (process.argv.includes('--check')) {
+  if (text !== original) { console.error('README tool table differs from the source: run node docs.mjs'); process.exit(1); }
+  console.log(`README tool table matches the source (${tools.length} tools)`);
+  process.exit(0);
+}
 fs.writeFileSync(readme, text);
 console.log(`wrote ${tools.length} tools into README.md`);

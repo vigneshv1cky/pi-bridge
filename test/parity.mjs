@@ -36,11 +36,22 @@ check('no tool takes an argument named type',
   !/[,\s{]type: \{/.test(schemas.split('const COMMAND')[0].replace(/type: 'object'/g, '')),
   'an argument called type would clobber the command name');
 
-const advertised = [...readme.matchAll(/^\| `(pi_[a-z_]+)`/gm)].map((m) => m[1]);
+// only the generated block counts: behaviour tables elsewhere in the README also name
+// tools, and harvesting those let a ghost row hide among them
+const block = readme.slice(readme.indexOf('<!-- tools:start -->'), readme.indexOf('<!-- tools:end -->'));
+const advertised = [...block.matchAll(/^\| `(pi_[a-z_]+)`/gm)].map((m) => m[1]);
 const missing = tools.filter((t) => !advertised.includes(t));
 const extra = [...new Set(advertised)].filter((t) => !tools.includes(t));
 check('the README table lists every tool and no ghost', missing.length === 0 && extra.length === 0,
   `missing ${JSON.stringify(missing)} extra ${JSON.stringify(extra)}`);
+
+import { execFileSync } from 'node:child_process';
+try {
+  execFileSync(process.execPath, [new URL('../docs.mjs', import.meta.url).pathname, '--check'], { stdio: 'pipe' });
+  check('the generated tool table matches the source byte for byte', true, '');
+} catch (e) {
+  check('the generated tool table matches the source byte for byte', false, String(e.stderr || e.message).slice(0, 200));
+}
 
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);

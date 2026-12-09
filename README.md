@@ -102,7 +102,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
 | `pi_metrics` | Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to se |
 | `pi_snapshot` | Remember the visible text of the page under a name, so the next action can be checked against it. |
-| `pi_diff` | Compare the page with a snapshot: the lines that appeared and the lines that vanished. Verification instead of re-reading and hoping. |
+| `pi_diff` | Compare the page with a snapshot: the lines that appeared and the lines that vanished. Refuses when the tab has left the page the snapshot was taken o |
 | `pi_pointer` | Act on a point rather than an element: click, move, press, release, wheel, drag in steps, or drop with a DataTransfer. For canvases, maps, sliders and |
 | `pi_watch` | Start recording a page's network requests, console output and errors, and keep them until pi_unwatch. Pass a url to load it with the recording already |
 | `pi_unwatch` | Stop the network and console recording. |
@@ -154,6 +154,23 @@ Every door to a click is guarded: by selector, by role and name, and by coordina
 Downloads a page starts are attributed by tab id, then by the referring page, then — when neither exists — by a bridge command having run in the last five seconds. A download is never cancelled unless it can be traced to a page Pi is driving.
 
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
+
+## Whole-file review: what it found, and the fixes
+
+A review of the entire extension and server, not a diff, found four criticals and four highs. Two were the categories the project had already claimed to handle.
+
+| Severity | What was wrong | Fix |
+|---|---|---|
+| critical | a recording whose tab closed was assembled and reported finished | the tab is asked for at stop, and a lost recording reports the frames written and no video |
+| critical | one attachment, three owners: stopping a watch ended a recording and vice versa, and a restored watcher looked live while receiving nothing | owners are counted per tab and the attachment goes only when the last one releases it; a detach clears the mirror |
+| critical | clearing interception disarmed the last-used tab, not the armed one, leaving every request in the armed tab hanging | rules carry their tab, and a clear disarms each tab that was armed |
+| critical | `pi_watch` loaded `file:`, `data:` and `javascript:` while navigation refused them | the same scheme refusal covers the watcher |
+| high | the full-page screenshot attached by hand and failed on any watched or recorded tab | it uses the shared attachment |
+| high | a snapshot stored no tab, so a diff after moving on compared two pages and reported the difference as fact | the snapshot keeps its tab and address, and a diff across pages is refused |
+| high | a closed tab or crashed renderer counted as "left sign-in" | an unreadable page is reported as unreadable |
+| high | tabs that refused to close were unmarked and counted as closed anyway | only a tab that actually went is removed from the record |
+
+**The last one was not a small bug in the way it looked.** `pi_record_stop` was returning `{ok: false, lost: true}` inside a reply whose envelope said `ok: true`, and the server tested the envelope. The extension has always answered `ok: true` for any command it processed, with the outcome inside — which means every check written against the outside of that reply has been checking nothing.
 
 ## What the fixes for those fixes needed
 

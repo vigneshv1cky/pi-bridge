@@ -127,7 +127,10 @@ async function sweep(keep) {
   let closed = 0;
   const doomedList = [...doomed];
   if (doomedList.length) await chrome.tabs.ungroup(doomedList).catch(() => undefined);
-  for (const id of doomedList) { await chrome.tabs.remove(id).catch(() => undefined); unmarkOpened(id); closed++; }
+  for (const id of doomedList) {
+    const gone = await chrome.tabs.remove(id).then(() => true).catch(() => false);
+    if (gone) { unmarkOpened(id); closed++; }
+  }
   // windows that held only those tabs are now blank: remove them if they are not the keeper
   const windows = await chrome.windows.getAll({ populate: true });
   for (const w of windows) {
@@ -270,6 +273,7 @@ async function runFrames(tabId, fn, args) {
 // A video player interpolates, so a recording looks smooth even when the page stutters.
 // The frames and their timestamps are the evidence; the video is for a person to watch.
 let recording = null;             // { tabId, session, frames, startedAt }
+let lostRecording = null;         // { tabId, session, frames, at } when the attachment went away
 
 function sendEvent(payload) {
   try { if (socket && socket.readyState === 1) socket.send(JSON.stringify(payload)); } catch { /* the server may have restarted */ }
@@ -336,7 +340,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 // ---- interception: fail, slow or redirect a request the page makes -----------
-let interceptRules = [];          // { pattern: RegExp, action: 'fail'|'delay'|'redirect', to, delayMs }
+let interceptRules = [];          // { pattern: RegExp, action, to, delayMs, tabId }
 
 chrome.debugger.onEvent.addListener(async (source, method, params) => {
   if (method === 'Page.fileChooserOpened') {
@@ -353,9 +357,9 @@ chrome.debugger.onEvent.addListener(async (source, method, params) => {
     await cdp({ tabId: source.tabId }, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
     return;
   }
-  if (method !== 'Fetch.requestPaused' || !interceptRules.length) return;
+  if (method !== 'Fetch.requestPaused') return;
   const url = (params.request && params.request.url) || '';
-  const rule = interceptRules.find((r) => r.pattern.test(url));
+  const rule = interceptRules.find((r) => (r.tabId === undefined || r.tabId === source.tabId) && r.pattern.test(url));
   const target = { tabId: source.tabId };
   if (!rule) { cdp(target, 'Fetch.continueRequest', { requestId: params.requestId }).catch(() => undefined); return; }
   if (rule.action === 'fail') {
@@ -485,6 +489,25 @@ function cdp(target, method, params, ms = 8000) {
   ]);
 }
 
+// One attachment per tab is shared by the watcher, the recorder, interception and the
+// click path. Each owner says when it is done; the attachment goes only when none is left.
+const owners = new Map();   // tabId -> Set<'watch'|'record'|'intercept'>
+
+function own(tabId, who) {
+  const set = owners.get(tabId) || new Set();
+  set.add(who);
+  owners.set(tabId, set);
+}
+
+async function release(tabId, who) {
+  const set = owners.get(tabId);
+  if (!set) return false;
+  set.delete(who);
+  if (set.size) return false;
+  owners.delete(tabId);
+  return true;
+}
+
 // Chrome throttles a detach followed by an attach on the same tab to about five seconds,
 // so the attachment is kept for the life of the tab rather than cycled per action
 const attachedTabs = new Set();
@@ -520,9 +543,13 @@ async function withDebugger(tabId, fn, opts = {}) {
 // an attachment can die on its own — a reload, a crash, the owner opening devtools —
 // and the buffers it was filling are then fiction, so say so instead of pretending
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId) attachedTabs.delete(source.tabId);
-  if (watched && source.tabId === watched.tabId) watched = null;
-  if (recording && source.tabId === recording.tabId) recording = null;
+  if (source.tabId) { attachedTabs.delete(source.tabId); owners.delete(source.tabId); }
+  // the mirror must go too, or a later read presents a dead watcher as a live one
+  if (watched && source.tabId === watched.tabId) { watched = null; chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); }
+  if (recording && source.tabId === recording.tabId) {
+    lostRecording = { tabId: recording.tabId, session: recording.session, frames: recording.frames, at: Date.now() };
+    recording = null;
+  }
 });
 
 async function trustedClick(tabId, rect) {
@@ -566,6 +593,7 @@ async function handle(cmd) {
       // tab is made active inside Pi's window; the window itself stays unfocused
       await chrome.tabs.update(id, { active: true }).catch(() => undefined);
       recording = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now() };
+      own(id, 'record');
       await withDebugger(id, async (target) => {
         await cdp(target, 'Page.enable');
         await cdp(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
@@ -578,11 +606,25 @@ async function handle(cmd) {
       return { ok: true, tabId: id, session: recording.session, startedAt: recording.startedAt };
     }
     case 'recordStop': {
-      if (!recording) return { ok: false, why: 'not recording' };
+      if (!recording) {
+        // the attachment can go away on its own — a closed tab, a crash, a reload — and
+        // the frames that did arrive are still on disk; say it was cut short
+        if (lostRecording) return { ok: false, lost: true, tabId: lostRecording.tabId, session: lostRecording.session,
+          frames: lostRecording.frames, why: 'the recording ended when its attachment went away' };
+        return { ok: false, why: 'not recording' };
+      }
       const { tabId, session, frames, startedAt } = recording;
-      await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast').catch(() => undefined);
-      await chrome.debugger.detach({ tabId }).catch(() => undefined);
+      // closing a tab does not always fire a detach, so the tab itself is asked for
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab) {
+        recording = null;
+        lostRecording = null;
+        return { ok: false, lost: true, tabId, session, frames, why: 'the tab closed while it was being recorded' };
+      }
       recording = null;
+      lostRecording = null;
+      await cdp({ tabId }, 'Page.stopScreencast').catch(() => undefined);
+      if (await release(tabId, 'record')) await chrome.debugger.detach({ tabId }).catch(() => undefined);
       return { ok: true, tabId, session, frames, durationMs: Date.now() - startedAt };
     }
     case 'pointer': {
@@ -671,6 +713,7 @@ async function handle(cmd) {
       const id = cmd.tabId || (await lastUsedTab());
       if (watched) return { ok: false, why: 'already watching tab ' + watched.tabId, tabId: watched.tabId };
       watched = { tabId: id, requests: [], console: [], errors: [], bodies: new Map() };
+      own(id, 'watch');
       // through withDebugger, so an attachment the click path already holds is reused
       await withDebugger(id, async (target) => {
         for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
@@ -695,9 +738,10 @@ async function handle(cmd) {
     case 'unwatch': {
       if (!watched) return { ok: true, why: 'nothing was being watched' };
       const { tabId } = watched;
-      await chrome.debugger.detach({ tabId }).catch(() => undefined);
       watched = null;
       await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined);
+      // the attachment is shared: only the last owner takes it away
+      if (await release(tabId, 'watch')) await chrome.debugger.detach({ tabId }).catch(() => undefined);
       return { tabId, watching: false };
     }
     case 'network': {
@@ -814,9 +858,14 @@ async function handle(cmd) {
     case 'intercept': {
       const id = cmd.tabId || (await lastUsedTab());
       if (cmd.clear) {
+        // every tab that was armed is disarmed, not just whichever is last used now
+        const tabs = [...new Set(interceptRules.map((r) => r.tabId).filter((t) => typeof t === 'number'))];
         interceptRules = [];
-        await withDebugger(id, (t) => cdp(t, 'Fetch.disable')).catch(() => undefined);
-        return { tabId: id, intercepting: 0, cleared: true };
+        for (const t of tabs.length ? tabs : [id]) {
+          await withDebugger(t, (target) => cdp(target, 'Fetch.disable'), { activate: false }).catch(() => undefined);
+          await release(t, 'intercept');
+        }
+        return { tabId: id, intercepting: 0, cleared: true, disarmed: tabs };
       }
       if (!cmd.pattern) return { tabId: id, ok: false, why: 'give a pattern, for example "api/orders"' };
       if (String(cmd.pattern).length > 200) return { tabId: id, ok: false, why: 'pattern too long' };
@@ -824,10 +873,11 @@ async function handle(cmd) {
       // caller-supplied expression cannot backtrack the worker into a stall
       const glob = String(cmd.pattern).split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
       interceptRules.push({ pattern: new RegExp(glob, 'i'), action: cmd.action || 'fail',
-        to: cmd.to, delayMs: cmd.delayMs, error: cmd.error });
+        to: cmd.to, delayMs: cmd.delayMs, error: cmd.error, tabId: id });
       await withDebugger(id, async (t) => {
         await cdp(t, 'Fetch.enable', { patterns: [{ urlPattern: '*' }] });
       }).catch(() => undefined);
+      own(id, 'intercept');
       lastUsed.set(id, Date.now());
       return { tabId: id, intercepting: interceptRules.length, rule: { pattern: String(interceptRules.at(-1).pattern), action: interceptRules.at(-1).action } };
     }
@@ -976,7 +1026,9 @@ async function handle(cmd) {
       while (Date.now() < until) {
         state = await run(id, () => ({ url: location.href, title: document.title,
                                        text: (document.body ? document.body.innerText : '').slice(0, 4000) })).catch(() => null);
-        const gone = cmd.until === 'leave' ? !state || !/log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title)
+        // a page that cannot be read is evidence of nothing: closed, crashed, or an error
+        const read = !!(state && state.url);
+        const gone = cmd.until === 'leave' ? (read && !/log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title))
           : cmd.untilText ? !!(state && state.text.includes(cmd.untilText))
           : cmd.untilSelector ? await run(id, (sel) => document.querySelectorAll(sel).length > 0, [cmd.untilSelector]).catch(() => false)
           : false;
@@ -985,7 +1037,9 @@ async function handle(cmd) {
       }
       await chrome.windows.update(win, { focused: false }).catch(() => undefined);
       return { tabId: id, done, url: state && state.url, title: state && state.title,
-               note: done ? 'the page left its sign-in state' : 'the deadline passed while still in sign-in',
+               note: done ? 'the page left its sign-in state'
+                 : state && state.url ? 'the deadline passed while still in sign-in'
+                 : 'the page could not be read: closed, crashed, or not a readable document',
                windowInFront: false, note2: 'the window is put back behind whatever had the screen' };
     }
     case 'history': {
@@ -1121,7 +1175,10 @@ async function handle(cmd) {
         .map((d) => ({ id: d.id, state: d.state, tabId: d.tabId, file: (d.filename || '').split('/').pop().slice(0, 40) }));
       const kept = (await chrome.storage.session.get(WATCH_STORE).catch(() => ({})))[WATCH_STORE];
       const guards = { blockedDownloads: blockedDownloads.slice(-8), downloadEvents: downloadEvents.slice(-6), recentDownloads,
-        watchMirror: kept ? { tabId: kept.tabId, requests: (kept.requests || []).length, console: (kept.console || []).length } : null };
+        watchMirror: kept ? { tabId: kept.tabId, requests: (kept.requests || []).length, console: (kept.console || []).length } : null,
+        recording: recording ? { tabId: recording.tabId, frames: recording.frames } : null,
+        lostRecording: lostRecording ? { tabId: lostRecording.tabId, frames: lostRecording.frames } : null,
+        owners: [...owners.entries()].map(([t, set]) => t + ':' + [...set].join('+')) };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
       return { version: chrome.runtime.getManifest().version, window: agentWindow,
@@ -1205,11 +1262,15 @@ async function handle(cmd) {
       }
       const ids = (w.tabs || []).map((t) => t.id);
       await chrome.tabs.ungroup(ids).catch(() => undefined);
-      for (const id of ids) { await chrome.tabs.remove(id).catch(() => undefined); unmarkOpened(id); }
+      let gone = 0;
+      for (const id of ids) {
+        const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
+        if (ok) { unmarkOpened(id); gone++; }
+      }
       const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
       const groupsLeft = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length;
       if (!left.length && !groupsLeft) await chrome.windows.remove(w.id).catch(() => undefined);
-      return { ok: true, closed: { window: w.id, tabs: ids.length } };
+      return { ok: true, closed: { window: w.id, tabs: gone, refused: ids.length - gone } };
     }
     case 'closeStray': {
       // A reload forgets which tabs it opened, but not which group they sit in: Chrome
@@ -1229,11 +1290,15 @@ async function handle(cmd) {
         const ids = tabs.map((t) => t.id);
         // ungroup before closing, or Chrome saves the group as a chip in the bookmarks bar
         await chrome.tabs.ungroup(ids).catch(() => undefined);
-        for (const tid of ids) { await chrome.tabs.remove(tid).catch(() => undefined); unmarkOpened(tid); }
+        let gone = 0;
+        for (const tid of ids) {
+          const ok = await chrome.tabs.remove(tid).then(() => true).catch(() => false);
+          if (ok) { unmarkOpened(tid); gone++; }
+        }
         const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
         const groupsLeft = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length;
         if (!left.length && !groupsLeft) await chrome.windows.remove(w.id).catch(() => undefined);
-        closed.push({ window: w.id, tabs: ids.length });
+        closed.push({ window: w.id, tabs: gone, refused: ids.length - gone });
       }
       return { closed, closedCount: closed.length, windowsLeft: (await windowsWithPiGroup()).length,
                note: 'only windows whose every tab was in a Pi group were closed' };
@@ -1243,7 +1308,10 @@ async function handle(cmd) {
       if (agentWindow !== undefined) {
         const ids = [...opened];
         if (ids.length) { await chrome.tabs.ungroup(ids).catch(() => undefined); await new Promise((r) => setTimeout(r, 200)); }
-        for (const id of ids) await chrome.tabs.remove(id).catch(() => undefined);
+        for (const id of ids) {
+          const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
+          if (ok) unmarkOpened(id);
+        }
         const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
         // only remove the window once it holds no tab of anyone's, and no group survives in it
         const groupsLeft = (await chrome.tabGroups.query({ windowId: agentWindow }).catch(() => [])).length;
@@ -1485,8 +1553,8 @@ async function handle(cmd) {
       if (cmd.plain) {
         // the fast path: no hidden-node walk, no injection scan. For a large page where
         // the cost of the walk matters more than what it would find.
-        const bare = await run(id, () => document.body.innerText).catch(() => '');
-        return { tabId: id, text: cleanText(bare).slice(0, cmd.limit || 20000), scanned: false };
+        const bare = await run(id, () => ({ text: document.body.innerText, url: location.href })).catch(() => ({ text: '', url: '' }));
+        return { tabId: id, url: bare.url, text: cleanText(bare.text).slice(0, cmd.limit || 20000), scanned: false };
       }
       if (cmd.frames) {
         const parts = await runFrames(id, () => ({ url: location.href, text: document.body ? document.body.innerText : '' }));
@@ -1912,18 +1980,17 @@ async function handle(cmd) {
       const tab = await chrome.tabs.get(id);
       if (cmd.fullPage) {
         if (!tab.active) { await chrome.tabs.update(id, { active: true }); await new Promise(r => setTimeout(r, 250)); }
-        const target = { tabId: id };
-        await chrome.debugger.attach(target, '1.3');
-        try {
-          const m = await chrome.debugger.sendCommand(target, 'Page.getLayoutMetrics');
+        const shotData = await withDebugger(id, async (target) => {
+          const m = await cdp(target, 'Page.getLayoutMetrics');
           const size = m.cssContentSize || m.contentSize;
           const height = Math.min(Math.ceil(size.height), cmd.maxHeight || 12000);
-          const shot = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', {
+          const img = await cdp(target, 'Page.captureScreenshot', {
             format: 'jpeg', quality: 70, captureBeyondViewport: true,
             clip: { x: 0, y: 0, width: Math.ceil(size.width), height, scale: cmd.scale || 0.45 },
           });
-          return { dataUrl: 'data:image/jpeg;base64,' + shot.data, fullPage: true };
-        } finally { await chrome.debugger.detach(target).catch(() => undefined); }
+          return 'data:image/jpeg;base64,' + img.data;
+        });
+        return { dataUrl: shotData, fullPage: true };
       }
       if (!tab.active) await chrome.tabs.update(id, { active: true });
       lastUsed.set(id, Date.now());
@@ -1934,14 +2001,11 @@ async function handle(cmd) {
           if (dataUrl) return { dataUrl };
         } catch { await new Promise(r => setTimeout(r, 120 * (attempt + 1))); }
       }
-      const target = { tabId: id };
-      await chrome.debugger.attach(target, '1.3');
-      try {
-        const shot = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
-        return { dataUrl: 'data:image/jpeg;base64,' + shot.data };
-      } finally {
-        await chrome.debugger.detach(target).catch(() => undefined);
-      }
+      const shotData = await withDebugger(id, async (target) => {
+        const img = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+        return 'data:image/jpeg;base64,' + img.data;
+      });
+      return { dataUrl: shotData };
     }
     case 'tabs': {
       const tabs = await chrome.tabs.query(agentWindow ? { windowId: agentWindow } : {});

@@ -284,8 +284,9 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
   { name: 'pi_snapshot', description: 'Remember the visible text of the page under a name, so the next action can be checked against it.',
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
-  { name: 'pi_diff', description: 'Compare the page with a snapshot: the lines that appeared and the lines that vanished. Verification instead of re-reading and hoping.',
-    inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
+  { name: 'pi_diff', description: 'Compare the page with a snapshot: the lines that appeared and the lines that vanished. Refuses when the tab has left the page the snapshot was taken on, because a diff across two pages describes nothing.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' },
+      allowDifferentPage: { type: 'boolean', description: 'compare anyway, when the two pages are the point' } } } },
   { name: 'pi_pointer', description: 'Act on a point rather than an element: click, move, press, release, wheel, drag in steps, or drop with a DataTransfer. For canvases, maps, sliders and anything a page draws instead of marking up. A drop that carries files hands them to the page, so it passes the upload screen and needs confirm.',
     inputSchema: { type: 'object', properties: {
       action: { type: 'string', enum: ['click', 'move', 'down', 'up', 'drag', 'drop', 'wheel'] },
@@ -483,10 +484,12 @@ async function callTool(name, args = {}) {
   }
   if (name === 'pi_snapshot') {
     const label = String(args.name || 'default');
-    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true });
+    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true, withUrl: true });
     if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not read the page' }], isError: true };
     const lines = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
-    snapshots.set(label, { lines, at: Date.now(), url: args.url || null });
+    // the tab and its address are kept: a diff against a different page is fiction
+    snapshots.set(label, { lines, at: Date.now(), tabId: (r.result && r.result.tabId) || args.tabId || null,
+      url: (r.result && r.result.url) || null });
     return { content: [{ type: 'text', text: JSON.stringify({ saved: label, lines: lines.length,
       note: 'pi_diff compares the page against this' }) }] };
   }
@@ -494,8 +497,13 @@ async function callTool(name, args = {}) {
     const label = String(args.name || 'default');
     const before = snapshots.get(label);
     if (!before) return { content: [{ type: 'text', text: 'no snapshot called ' + label + ': call pi_snapshot first' }], isError: true };
-    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true });
+    const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, plain: true, withUrl: true });
     if (!r.ok) return { content: [{ type: 'text', text: r.error || 'could not read the page' }], isError: true };
+    const nowUrl = (r.result && r.result.url) || null;
+    if (before.url && nowUrl && before.url !== nowUrl && args.allowDifferentPage !== true) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'diff', why: 'the page has changed since the snapshot',
+        snapshotUrl: before.url, currentUrl: nowUrl, fix: 'pass allowDifferentPage: true if that comparison is what you want' }) }], isError: true };
+    }
     const after = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
     const count = (list) => list.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
     const a = count(before.lines), b = count(after);
@@ -503,7 +511,7 @@ async function callTool(name, args = {}) {
     for (const [line, n] of b) { const had = a.get(line) || 0; if (n > had) added.push(n - had > 1 ? `${line}  x${n - had}` : line); }
     for (const [line, n] of a) { const has = b.get(line) || 0; if (n > has) removed.push(n - has > 1 ? `${line}  x${n - has}` : line); }
     return { content: [{ type: 'text', text: JSON.stringify({ snapshot: label, takenMsAgo: Date.now() - before.at,
-      before: before.lines.length, after: after.length,
+      before: before.lines.length, after: after.length, url: nowUrl || before.url,
       added: added.slice(0, 200), removed: removed.slice(0, 200),
       addedCount: added.length, removedCount: removed.length,
       note: 'line-level difference, order-insensitive' }) }] };
@@ -524,6 +532,14 @@ async function callTool(name, args = {}) {
     if (!recording) return { content: [{ type: 'text', text: JSON.stringify({ error: 'not recording' }) }], isError: true };
     const r = await send({ type: 'recordStop' });
     const rec = recording; recording = null;
+    // the envelope is always ok when the extension answered at all; the outcome is inside
+    if (!r.ok || (r.result && r.result.lost === true) || (r.result && r.result.ok === false)) {
+      // the attachment went away mid-run: the frames are real, a finished video would lie
+      return { content: [{ type: 'text', text: JSON.stringify({ lost: true,
+        session: (r.result && r.result.session) || (rec && rec.session) || null,
+        framesWritten: rec ? rec.frames.length : 0, dir: rec ? rec.dir : null,
+        why: (r.result && r.result.why) || r.error || 'the recording ended early' }) }], isError: true };
+    }
     const frames = rec.frames.sort((a, b) => a.i - b.i);
     const summary = { session: rec.session, dir: rec.dir, frames: frames.length,
       seconds: frames.length > 1 ? Number(((frames.at(-1).takenAt - frames[0].takenAt) / 1000).toFixed(2)) : 0 };
@@ -629,7 +645,7 @@ async function callTool(name, args = {}) {
   }
   if (!args.allowLocal) {
     const urls = name === 'pi_read_many' ? (args.urls || [])
-      : ['pi_navigate', 'pi_collect', 'pi_json'].includes(name) ? [args.url || args.startUrl].filter(Boolean) : [];
+      : ['pi_navigate', 'pi_collect', 'pi_json', 'pi_watch'].includes(name) ? [args.url || args.startUrl].filter(Boolean) : [];
     for (const u of (Array.isArray(urls) ? urls : [urls])) {
       const why = schemeRefusal(u);
       if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
