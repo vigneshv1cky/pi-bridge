@@ -610,6 +610,100 @@ async function handle(cmd) {
       lastUsed.set(id, Date.now());
       return { tabId: id, metrics: out };
     }
+    case 'sweep': {
+      // a layout that breaks only at one width is exactly what a still cannot show and a
+      // person reliably misses; scrollWidth against clientWidth finds it mechanically
+      const id = cmd.tabId || (await lastUsedTab());
+      const widths = (cmd.widths && cmd.widths.length ? cmd.widths : [360, 768, 1280]).slice(0, 5);
+      const results = [];
+      for (const width of widths) {
+        await withDebugger(id, async (target) => {
+          await cdp(target, 'Emulation.setDeviceMetricsOverride',
+            { width, height: cmd.height || 900, deviceScaleFactor: 1, mobile: !!cmd.mobile });
+        }).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, cmd.settle || 250));
+        const found = await run(id, (spec) => {
+          const vw = window.innerWidth;
+          const describe = (el) => {
+            const tag = el.tagName.toLowerCase();
+            const id = el.id ? '#' + el.id : '';
+            const cls = el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+            const text = (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            return { path: tag + id + cls, text };
+          };
+          const over = [];
+          const seen = new Set();
+          for (const el of document.querySelectorAll('body *')) {
+            const cs = getComputedStyle(el);
+            if (cs.position === 'fixed' || cs.display === 'none' || cs.visibility === 'hidden') continue;
+            const r = el.getBoundingClientRect();
+            if (!r.width || !r.height) continue;
+            const sideways = Math.round(Math.max(0, r.right - vw, r.width - el.clientWidth));
+            if (sideways <= 1) continue;
+            const key = el.tagName + '|' + Math.round(r.width) + '|' + Math.round(sideways);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            over.push({ ...describe(el), width: Math.round(r.width), right: Math.round(r.right), overflowsBy: sideways });
+          }
+          over.sort((a, b) => b.overflowsBy - a.overflowsBy);
+          const doc = document.scrollingElement || document.documentElement;
+          return { viewport: vw, scrollWidth: doc.scrollWidth, horizontalScroll: doc.scrollWidth > vw + 1,
+                   overflowing: over.slice(0, spec.limit || 8), total: over.length };
+        }, [cmd]).catch((e) => ({ why: String(e.message || e) }));
+        results.push({ width, ...found });
+        if (cmd.images) {
+          // the tab's own screenshot: captureVisibleTab returns whatever is in front
+          const shot = await withDebugger(id, async (target) => {
+            const s = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 70 });
+            return 'data:image/jpeg;base64,' + s.data;
+          }).catch(() => undefined);
+          if (shot) results[results.length - 1].image = shot;
+        }
+      }
+      await withDebugger(id, async (target) => { await cdp(target, 'Emulation.clearDeviceMetricsOverride'); }).catch(() => undefined);
+      lastUsed.set(id, Date.now());
+      const images = results.filter((r) => r.image).map((r) => r.image);
+      for (const r of results) delete r.image;
+      const content = [{ type: 'text', text: JSON.stringify({ tabId: id, widths: results.map((r) => ({ width: r.width,
+        horizontalScroll: r.horizontalScroll, scrollWidth: r.scrollWidth, total: r.total })), results }) }];
+      for (const dataUrl of images.slice(0, 3)) content.push({ type: 'image', data: String(dataUrl).split(',')[1], mimeType: 'image/jpeg' });
+      return { content, raw: true, tabId: id };
+    }
+    case 'annotate': {
+      // boxes drawn in the page itself, then removed: a picture that says which element
+      const id = cmd.tabId || (await lastUsedTab());
+      const drawn = await run(id, (spec) => {
+        document.querySelectorAll('[data-pi-annotation]').forEach((n) => n.remove());
+        const nodes = [...document.querySelectorAll(spec.selector)].slice(0, spec.limit || 6);
+        nodes.forEach((el, i) => {
+          const r = el.getBoundingClientRect();
+          const box = document.createElement('div');
+          box.setAttribute('data-pi-annotation', '1');
+          Object.assign(box.style, { position: 'absolute', left: (r.left + window.scrollX) + 'px', top: (r.top + window.scrollY) + 'px',
+            width: r.width + 'px', height: r.height + 'px', border: '2px solid #e2582c', borderRadius: '4px',
+            pointerEvents: 'none', zIndex: 2147483647, boxShadow: '0 0 0 1px rgba(255,255,255,.7) inset' });
+          const tag = document.createElement('div');
+          tag.textContent = (spec.label || '') + (nodes.length > 1 ? ' ' + (i + 1) : '');
+          // inside the box, always: a label outside it covers a neighbour, and whether the
+          // space above is free is not knowable from the box alone
+          // bottom-left inside the box: content flows from the top-left, so that corner is
+          // the one least likely to be covering something that matters
+          Object.assign(tag.style, { position: 'absolute', left: '0', bottom: '0', background: '#e2582c', color: '#fff',
+            font: '11px/16px -apple-system, sans-serif', padding: '0 4px', borderRadius: '0 3px 0 0', whiteSpace: 'nowrap' });
+          box.appendChild(tag);
+          document.body.appendChild(box);
+        });
+        return nodes.length;
+      }, [cmd]).catch(() => 0);
+      // the tab's own screenshot, so an annotation cannot land on whatever is in front
+      const dataUrl = await withDebugger(id, async (target) => {
+        const shot = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+        return 'data:image/jpeg;base64,' + shot.data;
+      }).catch(() => undefined);
+      await run(id, () => { document.querySelectorAll('[data-pi-annotation]').forEach((n) => n.remove()); return 0; }).catch(() => 0);
+      lastUsed.set(id, Date.now());
+      return { dataUrl, drawn };
+    }
     case 'status': {
       // refusals and cancelled downloads are part of the bridge's health, not noise
       const recentDownloads = (await chrome.downloads.search({ limit: 5, orderBy: ['-startTime'] }).catch(() => []))

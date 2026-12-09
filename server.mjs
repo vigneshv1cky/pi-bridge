@@ -196,6 +196,17 @@ const TOOLS = [
   { name: 'pi_frame', description: 'Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually happened at one instant.',
     inputSchema: { type: 'object', properties: { at: { oneOf: [{ type: 'number' }, { type: 'string' }] },
       dir: { type: 'string', description: 'recording folder, when the recording is no longer current' } } } },
+  { name: 'pi_sweep', description: 'Render the page at several widths and report, for each, whether the document scrolls sideways and which elements overflow their box and by how many pixels. Finds the layout that breaks at one width, which a still screenshot cannot show. Optionally returns a screenshot at each width.',
+    inputSchema: { type: 'object', properties: {
+      widths: { type: 'array', items: { type: 'number' }, description: 'defaults to 360, 768 and 1280' },
+      height: { type: 'number' }, mobile: { type: 'boolean' },
+      images: { type: 'boolean', description: 'also return a screenshot at each width, up to three' },
+      settle: { type: 'number', description: 'ms to wait after each resize, 250 by default' },
+      tabId: { type: 'number' } } } },
+  { name: 'pi_annotate', description: 'Screenshot the page with a labelled box drawn around each element matching a selector, then remove the boxes. Shows which element a report is about, instead of describing where it is.',
+    inputSchema: { type: 'object', properties: { selector: { type: 'string' },
+      label: { type: 'string', description: 'text on the box, numbered when several match' },
+      limit: { type: 'number' }, tabId: { type: 'number' } }, required: ['selector'] } },
   { name: 'pi_find', description: 'Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose markup is generated at runtime, where selectors match nothing. Reports how many matched, so an ambiguous name is visible before anything is clicked.',
     inputSchema: { type: 'object', properties: {
       role: { type: 'string', description: 'button, link, textbox, checkbox, slider, menuitem, tab' },
@@ -257,6 +268,7 @@ const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
   pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
+  pi_sweep: 'sweep', pi_annotate: 'annotate',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
   pi_read_many: 'readMany', pi_extract: 'extract', pi_wait_for: 'waitFor',
@@ -419,6 +431,8 @@ async function callTool(name, args = {}) {
   }
   if (!reply.ok) return { content: [{ type: 'text', text: reply.error || 'failed' }], isError: true };
   const result = reply.result || {};
+  // a tool that builds its own content — several images, for instance — passes it through
+  if (result.raw && Array.isArray(result.content)) return { content: result.content };
   if (result.dataUrl) return { content: [{ type: 'image', data: String(result.dataUrl).split(',')[1], mimeType: 'image/jpeg' }] };
   const payload = { ...result };
   // pages split "$", "279" and ".99" into separate spans; glue them back for money fields
