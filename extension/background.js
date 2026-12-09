@@ -311,12 +311,16 @@ function cdp(target, method, params, ms = 8000) {
 // so the attachment is kept for the life of the tab rather than cycled per action
 const attachedTabs = new Set();
 
-async function withDebugger(tabId, fn) {
+async function withDebugger(tabId, fn, opts = {}) {
   const target = { tabId };
   // a press or release sent to a tab that is not in front is discarded silently, while
   // a move is delivered; the tab is brought to the front of Pi's window and the page is
-  // told it has focus, which is the documented way to reach a background tab
-  await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+  // told it has focus, which is the documented way to reach a background tab.
+  // A move alone needs none of it, so it does not pay for it.
+  if (opts.activate !== false) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab && !tab.active) await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+  }
   if (!attachedTabs.has(tabId)) {
     try { await chrome.debugger.attach(target, '1.3'); }
     catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
@@ -456,7 +460,7 @@ async function handle(cmd) {
         await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
         await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
         return { clicked: start };
-      }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, { activate: action !== 'move' }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, action, ...sent };
     }
@@ -816,6 +820,12 @@ async function handle(cmd) {
     case 'text': {
       const id = cmd.tabId || (await lastUsedTab());
       lastUsed.set(id, Date.now());
+      if (cmd.plain) {
+        // the fast path: no hidden-node walk, no injection scan. For a large page where
+        // the cost of the walk matters more than what it would find.
+        const bare = await run(id, () => document.body.innerText).catch(() => '');
+        return { tabId: id, text: cleanText(bare).slice(0, cmd.limit || 20000), scanned: false };
+      }
       if (cmd.frames) {
         const parts = await runFrames(id, () => ({ url: location.href, text: document.body ? document.body.innerText : '' }));
         const merged = parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`);

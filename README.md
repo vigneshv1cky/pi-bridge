@@ -199,6 +199,28 @@ Three things were measured while building it, and all three are now handled in c
 - **Chrome throttles a detach followed by an attach to about five seconds**, so the attachment is kept for the life of the tab instead of cycled per action: a click costs milliseconds, not five seconds.
 - **Waiting for each move of a drag costs seconds per move** in a background tab, so the moves are sent together and only the release is awaited.
 
+## Cost of each addition, measured 2026-12-09
+
+| Operation | Median | What it is |
+|---|---|---|
+| Status | 2.6 ms | the floor: one round trip through the socket and back |
+| Text, ordinary page | 0.6 ms | with the hidden-node walk and the injection scan |
+| Computed styles | 0.5 ms | live values from the page |
+| Click by selector | 0.8 ms | debugger attachment already held |
+| Pointer move or click | 16 ms | the renderer acknowledges a mouse move on the next frame, so this is the frame rate, not the bridge |
+| Navigate, fresh page | 63 ms | the page's own load |
+| Four pages at once | 182 ms | |
+
+Three additions were suspected of costing something, so each was measured against itself:
+
+| Added | Measured cost |
+|---|---|
+| Hidden-node walk and injection scan | **0.5 ms** on an ordinary page, **5 ms** on Wikipedia. `pi_text {plain: true}` skips it for a very large page |
+| Network and console watching | **none measurable**: 62.7 ms against 64.8 ms for the same page |
+| Recording, frames written to disk | **none measurable**: an action costs 15.8 ms while recording against 16 ms without |
+
+The one real cost is the first action on a tab, which pays for the attachment and the activation — 24 ms against 16 ms for the repeats. Before the attachment was kept for the life of the tab, that same step cost five seconds.
+
 ## Security
 
 The socket binds to loopback and requires a shared token, sent as a WebSocket subprotocol. It is obfuscation rather than real authentication: any process on this machine that reads the source can present the same token. The token exists so an accidental connection fails, not so a determined local process is stopped.
