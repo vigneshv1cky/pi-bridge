@@ -116,7 +116,7 @@ Actions with consequences are refused unless the call carries `confirm: true`:
 | Action | Without confirmation |
 |---|---|
 | Clicking a control that submits a form — by selector, by label, by coordinate, or by role and name | refused, naming the control |
-| A click whose point lands over an iframe, or a control inside one | refused: a submit inside a frame cannot be ruled out |
+| A coordinate click whose point lands on an iframe | refused: a submit inside it cannot be ruled out — with `confirm`, or by addressing a control inside the frame by role and name, the click is made and reported as untrusted |
 | Typing with submission, or Enter while the caret sits in a form | refused |
 | Setting files on a file input, or dropping files on the page | refused, listing what would have left |
 | Downloading a URL | refused |
@@ -243,9 +243,9 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 
 | Behaviour | Why |
 |---|---|
-| Groups are closed in order | Chrome saves a group whose window closes as a chip in the bookmarks bar. `pi_close_all` makes a blank tab first, ungroups, closes the tabs, and removes the window only when no group remains |
+| Groups are closed in order | Chrome saves a group whose window closes as a chip in the bookmarks bar. `pi_close_all` ungroups first and waits, then keeps or opens a blank tab so the window is never empty, then closes Pi's tabs, and removes the window only when no group remains |
 | The attachment is shared | Chrome throttles a detach followed by an attach to about five seconds, so one attachment per tab is kept for its life and owners release it one at a time |
-| The extension reloads only on changes made while the server runs | the watcher compares mtimes; an edit made before the server started is not seen — `touch extension/background.js` triggers it |
+| The extension reloads only on changes made while the server runs | the watcher is a filesystem event listener on `extension/`, so an edit made before the server started raises no event — `touch extension/background.js` raises one now |
 | Every reply is `ok` at the envelope | the extension answers `ok: true` for any command it processed; the outcome is inside, and the server reads the inside |
 
 ## Regenerating the tool list
