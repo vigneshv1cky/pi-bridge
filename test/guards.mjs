@@ -6,6 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import WebSocket from 'ws';
 
 const DOOR = process.env.PI_BRIDGE_HTTP_PORT || 8792;
 const TOKEN = process.env.PI_BRIDGE_TOKEN
@@ -240,6 +241,16 @@ await call('pi_watch', { url: base + '?har=1', settle: 600 });
 r = await call('pi_har', {});
 check('har: entries with urls', r.raw && r.raw.entries > 0 && r.raw.har.log.entries.every((e) => e.request.url), 'entries=' + (r.raw && r.raw.entries));
 await call('pi_unwatch');
+
+// a page may not open the socket, even holding the token
+const socketRefusal = await new Promise((resolve) => {
+  const ws = new WebSocket('ws://127.0.0.1:8791', ['pi-bridge.' + TOKEN], { headers: { Origin: 'https://evil.example' } });
+  const timer = setTimeout(() => { ws.terminate(); resolve('no answer'); }, 3000);
+  ws.on('open', () => { clearTimeout(timer); ws.close(); resolve('accepted'); });
+  ws.on('unexpected-response', (req, res) => { clearTimeout(timer); resolve(res.statusCode); });
+  ws.on('error', (e) => { clearTimeout(timer); resolve('error ' + e.message); });
+});
+check('a page origin is refused at the socket', socketRefusal === 403, String(socketRefusal));
 
 // a recording whose tab goes away must say so rather than assemble a film of the part
 await call('pi_navigate', { url: base + '?rec=1' });

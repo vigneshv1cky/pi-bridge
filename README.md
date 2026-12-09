@@ -204,12 +204,14 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 36 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/guards.mjs` — 37 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
 ## Security
 
-**The socket** binds to loopback and requires the per-install token as a WebSocket subprotocol, compared after hashing with a constant-time comparison.
+**The socket** binds to loopback and requires the per-install token as a WebSocket subprotocol, compared after hashing with a constant-time comparison. It also refuses a handshake carrying a page origin: a browser always sends `Origin` on a WebSocket, and the extension sends its own `chrome-extension://` origin or none, so a web page cannot open the socket even holding the token.
+
+Verified 2026-12-09 with four handshakes: `https://evil.example` → **403**, `chrome-extension://…` → accepted, no origin → accepted, and the guard suite asserts the first of those.
 
 **The HTTP door** is off unless `PI_BRIDGE_HTTP=1`. When on, it takes five checks, each closing a different way in:
 

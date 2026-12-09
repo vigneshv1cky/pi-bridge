@@ -42,6 +42,11 @@ const wss = new WebSocketServer({
   host: '127.0.0.1', port: PORT,
   // only the extension presenting the shared token may drive the browser
   verifyClient: ({ req }, done) => {
+    // a web page always sends an Origin on a WebSocket handshake; the extension sends its
+    // own chrome-extension:// origin or none. A page that somehow learned the token still
+    // gets no further than this.
+    const origin = String(req.headers.origin || '');
+    if (origin && !/^chrome-extension:\/\//i.test(origin)) return done(false, 403, 'a page may not open this socket');
     const wanted = 'pi-bridge.' + TOKEN;
     const presented = (req.headers['sec-websocket-protocol'] || '').split(',').map((s) => s.trim());
     done(presented.some((p) => safeEqual(p, wanted)), 401, 'bad token');
