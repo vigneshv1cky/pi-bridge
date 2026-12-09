@@ -6,7 +6,20 @@ const IDLE_MS = 120000;          // a tab unused this long may be reused
 let agentWindow;
 let socket;
 const lastUsed = new Map();      // tabId -> ms
-const opened = new Set();        // tabs this extension created
+const OPENED_STORE = 'openedTabs';
+const opened = new Set();        // tabs this extension created, mirrored to session storage
+let openedLoaded = false;
+
+async function loadOpened() {
+  if (openedLoaded) return;
+  openedLoaded = true;
+  const kept = (await chrome.storage.session.get(OPENED_STORE).catch(() => ({})))[OPENED_STORE];
+  for (const id of kept || []) markOpened(id);
+}
+
+function saveOpened() {
+  chrome.storage.session.set({ [OPENED_STORE]: [...opened] }).catch(() => undefined);
+}
 
 const log = (...a) => console.log('[pi-bridge]', ...a);
 
@@ -106,7 +119,7 @@ async function sweep(keep) {
   let closed = 0;
   const doomedList = [...doomed];
   if (doomedList.length) await chrome.tabs.ungroup(doomedList).catch(() => undefined);
-  for (const id of doomedList) { await chrome.tabs.remove(id).catch(() => undefined); opened.delete(id); closed++; }
+  for (const id of doomedList) { await chrome.tabs.remove(id).catch(() => undefined); unmarkOpened(id); closed++; }
   // windows that held only those tabs are now blank: remove them if they are not the keeper
   const windows = await chrome.windows.getAll({ populate: true });
   for (const w of windows) {
@@ -153,7 +166,7 @@ async function ensureWindow() {
                                              width: 1440, height: 950, left: 0, top: 0 });
   await rememberWindow(made.id);
   const first = made.tabs?.[0];
-  if (first?.id) { opened.add(first.id); if (GROUPING) await groupIt(first.id); }
+  if (first?.id) { markOpened(first.id); if (GROUPING) await groupIt(first.id); }
   return agentWindow;
 }
 
@@ -186,7 +199,7 @@ async function tabFor(url) {
   const idle = await idleTab();
   if (idle) { await chrome.tabs.update(idle.id, { url }); return idle.id; }
   const made = await chrome.tabs.create({ url, active: false, windowId: win });
-  opened.add(made.id);
+  markOpened(made.id);
   if (GROUPING) await groupIt(made.id);
   return made.id;
 }
@@ -476,6 +489,7 @@ async function trustedKeys(tabId, text, submit) {
 
 async function handle(cmd) {
   lastActionAt = Date.now();
+  await loadOpened();
   switch (cmd.type) {
     case 'reload':
       // reply first, then restart; a reload mid-reply would lose the answer
@@ -966,6 +980,7 @@ async function handle(cmd) {
       return {
         windows: wins.map((w) => ({
           id: w.id, focused: w.focused, tabs: (w.tabs || []).length,
+          urls: (w.tabs || []).map((t) => String(t.url || '').slice(0, 120)),
           list: (w.tabs || []).map((t) => ({
             id: t.id, mine: mine.has(t.id), group: t.groupId,
             active: t.active, title: (t.title || '').slice(0, 70), url: (t.url || '').slice(0, 90),
@@ -1024,6 +1039,23 @@ async function handle(cmd) {
       }
       return { removed, failed };
     }
+    case 'closeWindow': {
+      const w = await chrome.windows.get(cmd.windowId, { populate: true }).catch(() => null);
+      if (!w) return { ok: false, why: 'no such window' };
+      const actual = (w.tabs || []).map((t) => t.url || t.pendingUrl || '');
+      const expect = (cmd.expectUrls || []).slice().sort();
+      const have = actual.slice().sort();
+      if (!expect.length || expect.length !== have.length || expect.some((u, i) => u !== have[i])) {
+        return { ok: false, why: 'the window does not hold exactly the urls given', actual };
+      }
+      const ids = (w.tabs || []).map((t) => t.id);
+      await chrome.tabs.ungroup(ids).catch(() => undefined);
+      for (const id of ids) { await chrome.tabs.remove(id).catch(() => undefined); unmarkOpened(id); }
+      const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
+      const groupsLeft = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length;
+      if (!left.length && !groupsLeft) await chrome.windows.remove(w.id).catch(() => undefined);
+      return { ok: true, closed: { window: w.id, tabs: ids.length } };
+    }
     case 'closeStray': {
       // A reload forgets which tabs it opened, but not which group they sit in: Chrome
       // keeps the group. A window is closed only when every tab in it is in a "Pi" group,
@@ -1036,12 +1068,13 @@ async function handle(cmd) {
         if (w.id === agentWindow) continue;
         const tabs = w.tabs || [];
         if (!tabs.length || !groupIds.size) continue;
-        const allOurs = tabs.every((t) => typeof t.groupId === 'number' && t.groupId !== -1 && groupIds.has(t.groupId));
+        const allOurs = tabs.every((t) => opened.has(t.id) ||
+          (typeof t.groupId === 'number' && t.groupId !== -1 && groupIds.has(t.groupId)));
         if (!allOurs) continue;
         const ids = tabs.map((t) => t.id);
         // ungroup before closing, or Chrome saves the group as a chip in the bookmarks bar
         await chrome.tabs.ungroup(ids).catch(() => undefined);
-        for (const tid of ids) { await chrome.tabs.remove(tid).catch(() => undefined); opened.delete(tid); }
+        for (const tid of ids) { await chrome.tabs.remove(tid).catch(() => undefined); unmarkOpened(tid); }
         const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
         const groupsLeft = (await chrome.tabGroups.query({ windowId: w.id }).catch(() => [])).length;
         if (!left.length && !groupsLeft) await chrome.windows.remove(w.id).catch(() => undefined);
@@ -1124,7 +1157,7 @@ async function handle(cmd) {
       // attach first, then navigate, so the responses of this load are the ones we catch
       const win = await ensureWindow();
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
-      opened.add(tab.id);
+      markOpened(tab.id);
       if (GROUPING) await groupIt(tab.id);
       const target = { tabId: tab.id };
       await chrome.debugger.attach(target, '1.3');
@@ -1207,7 +1240,7 @@ async function handle(cmd) {
       const results = await Promise.all((cmd.urls || []).map(async (url) => {
         try {
           const tab = await chrome.tabs.create({ url, active: false, windowId: win });
-          opened.add(tab.id);
+          markOpened(tab.id);
           if (GROUPING) await groupIt(tab.id);
           const state = await waitReady(tab.id, cmd.wait || 'interactive', cmd.timeout || 20000);
           const text = await run(tab.id, () => document.body.innerText).catch(() => '');
@@ -1698,7 +1731,7 @@ async function handle(cmd) {
         // so ungroup first, then close, then drop the window if it is now empty
         await chrome.tabs.ungroup([cmd.tabId]).catch(() => undefined);
         await chrome.tabs.remove(cmd.tabId).catch(() => undefined);
-        opened.delete(cmd.tabId);
+        unmarkOpened(cmd.tabId);
         if (agentWindow !== undefined && opened.size === 0) {
           const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
           if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; }
@@ -1791,3 +1824,11 @@ chrome.runtime.onInstalled.addListener(() => loadToken().then(connect));
 loadToken().then(connect);
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });   // 30 s is Chrome's floor
 chrome.alarms.onAlarm.addListener(() => { if (!socket || socket.readyState > 1) connect(); });
+
+function markOpened(id) {
+  if (!opened.has(id)) { opened.add(id); saveOpened(); }
+}
+
+function unmarkOpened(id) {
+  if (opened.delete(id)) saveOpened();
+}

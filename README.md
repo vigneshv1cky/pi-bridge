@@ -60,7 +60,7 @@ The agent then talks to it over stdio and needs no port of its own.
 |---|---|
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**49 tools.**
+**50 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -81,6 +81,7 @@ The agent then talks to it over stdio and needs no port of its own.
 | `pi_bookmarks` | Search Chrome bookmarks by title or url, read only. Folders and individual entries both come back, marked. |
 | `pi_saved_groups` | List saved tab groups Chrome left in the bookmarks bar under an exact title. Reads only. |
 | `pi_saved_groups_delete` | Delete saved-group bookmarks by id. Refuses ids that were not returned by pi_saved_groups in this session. |
+| `pi_close_window` | Close one window, but only when every tab in it is exactly the list of urls given. Proof by enumeration, for a window left behind by an earlier sessio |
 | `pi_close_stray` | Close windows left behind by an earlier session, but only where every tab in the window sits in a Pi group — proof that the bridge opened it, which su |
 | `pi_reset` | Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups. |
 | `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
@@ -177,6 +178,10 @@ Downloads a page starts are attributed by tab id, then by the referring page, th
 The honest limit: this stops the agent acting blind. It cannot stop a page submitting itself, which is why the fences and the hidden-node separation matter more than the guards.
 
 ## Cleaning up after a reload
+
+The list of tabs the bridge opened is mirrored to session storage, so a reload no longer orphans its own tabs: `pi_close_stray` now trusts that record as well as the group title. For a window older than the record, `pi_close_window` closes it only when its tabs are **exactly** the urls given, and otherwise answers with what it actually holds.
+
+```
 
 A reload forgets which tabs it opened, but not which group they sit in — Chrome keeps the group. `pi_close_stray` closes a window only when **every tab in it is in a Pi group**, so proof survives the reload while a window holding anything of the owner's is never touched. It requires `confirm`, ungroups before closing so no chip lands in the bookmarks bar, and removes the window only once nothing is left in it.
 

@@ -170,6 +170,10 @@ const TOOLS = [
       match: { type: 'string', enum: ['exact', 'prefix'], description: 'prefix is for looking around; deletion still needs ids you approved' } } } },
   { name: 'pi_saved_groups_delete', description: 'Delete saved-group bookmarks by id. Refuses ids that were not returned by pi_saved_groups in this session.',
     inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] } },
+  { name: 'pi_close_window', description: 'Close one window, but only when every tab in it is exactly the list of urls given. Proof by enumeration, for a window left behind by an earlier session where no group or tab record remains. Requires confirm.',
+    inputSchema: { type: 'object', properties: { windowId: { type: 'number' },
+      expectUrls: { type: 'array', items: { type: 'string' }, description: 'every url the window should hold, in any order' },
+      confirm: { type: 'boolean' } }, required: ['windowId', 'expectUrls', 'confirm'] } },
   { name: 'pi_close_stray', description: 'Close windows left behind by an earlier session, but only where every tab in the window sits in a Pi group — proof that the bridge opened it, which survives a reload. A window holding anything of the owner\'s is left alone. Requires confirm.',
     inputSchema: { type: 'object', properties: {
       confirm: { type: 'boolean', description: 'required: this closes windows' } }, required: ['confirm'] } },
@@ -291,7 +295,7 @@ const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
   pi_console: 'console', pi_style: 'style', pi_find: 'find', pi_act: 'act', pi_metrics: 'metrics',
-  pi_close_stray: 'closeStray', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
+  pi_close_stray: 'closeStray', pi_close_window: 'closeWindow', pi_sweep: 'sweep', pi_annotate: 'annotate', pi_css: 'css', pi_intercept: 'intercept',
   pi_audit: 'audit', pi_har: 'har',
   pi_navigate: 'navigate', pi_text: 'text', pi_click: 'click',
   pi_screenshot: 'screenshot', pi_tabs: 'tabs', pi_close: 'close', pi_close_all: 'closeAll',
@@ -443,6 +447,9 @@ async function callTool(name, args = {}) {
     const chosen = index === null ? files.at(-1) : files.find((f) => Number(f.match(/\d+/)[0]) === index) || files.at(-1);
     const data = fs.readFileSync(path.join(dir, chosen)).toString('base64');
     return { content: [{ type: 'image', data, mimeType: 'image/jpeg' }] };
+  }
+  if (name === 'pi_close_window' && args.confirm !== true) {
+    return { content: [{ type: 'text', text: JSON.stringify({ refused: 'close', why: 'closing a window needs confirm: true' }) }], isError: true };
   }
   if (name === 'pi_close_stray' && args.confirm !== true) {
     return { content: [{ type: 'text', text: JSON.stringify({ refused: 'close', why: 'closing windows needs confirm: true',
