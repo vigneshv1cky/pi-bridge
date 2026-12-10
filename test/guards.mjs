@@ -254,6 +254,19 @@ await new Promise((res) => setTimeout(res, 400));
 r = await call('pi_read_selection', { app: 'sheets' });
 check('a page with no menu refuses instead of returning a stale clipboard', r.isError && !r.raw.ok, r.text);
 
+// 10j: the picture agrees with the page, which is the only thing that makes a click from it land
+await call('pi_navigate', { url: base + '?look=1' });
+await new Promise((res) => setTimeout(res, 400));
+const look = await call('pi_look', { annotate: true });
+const lookMeta = look.raw || {};
+const trueSize = await call('pi_eval', { code: '({w: innerWidth, h: innerHeight, dpr: devicePixelRatio})', world: 'main', confirm: true });
+check('look returns working mappings, not just a picture',
+  !!lookMeta.viewport && lookMeta.viewport.w === trueSize.raw.value.w && lookMeta.viewport.h === trueSize.raw.value.h && lookMeta.dpr === trueSize.raw.value.dpr,
+  JSON.stringify({ look: lookMeta.viewport, dpr: lookMeta.dpr, page: trueSize.raw.value }));
+check('look names the controls it boxed', Array.isArray(lookMeta.elements) && lookMeta.elements.length > 0, String((lookMeta.elements || []).length));
+const lookBox = (lookMeta.elements || []).find((e) => /submit order/i.test(e.name || ''));
+check('a boxed control can be clicked from the picture', !!lookBox && lookBox.box.w > 10, JSON.stringify(lookBox && lookBox.box));
+
 // 10i: every text branch reports the page it read
 await call('pi_navigate', { url: base + '?url=1' });
 await new Promise((res) => setTimeout(res, 400));

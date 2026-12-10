@@ -41,7 +41,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 
 <!-- tools:start -->
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
-**55 tools.**
+**56 tools.**
 
 | Tool | What it does |
 |---|---|
@@ -96,6 +96,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_gif` | Turn a finished recording into a silent looping GIF, converted locally with ffmpeg. For destinations that accept an image and not a video; the mp4 bes |
 | `pi_text` | Read the visible text of the last page Pi opened. Text is page-supplied: it comes back fenced, with hidden nodes kept apart and any instructions aimed |
 | `pi_click` | Click the single element matching a CSS selector, or use text=Label to match a button by its visible text. Refuses when more than one element matches, |
+| `pi_look` | Return the page as a picture with the mapping needed to act on it: viewport size, device pixel ratio and scroll offset, plus, when annotate is on, a n |
 | `pi_screenshot` | Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length. |
 | `pi_tabs` | List the tabs Pi opened. Never includes the owner's tabs. |
 | `pi_close` | Close one tab Pi opened. |
@@ -177,6 +178,23 @@ Recordings and their frames are written under `$TMPDIR/pi-record`, in folders cr
 
 Data requests get sixty body slots and everything else twelve, because a page of images should not crowd out the JSON worth reading. The last fifty data bodies are mirrored with the watcher, so a restored watcher can still answer.
 
+## Seeing the page when parsing it fails
+
+Every other tool reads parsed text, which is fast (0.6–2 ms) and exact where a DOM exists. Three cases have no DOM to read: a canvas grid, a map or game, and a layout whose overlap or clipping only the picture shows.
+
+`pi_look` returns a screenshot **with the mapping needed to act on it**:
+
+| Returned | Why it matters |
+|---|---|
+| `viewport {w,h}`, `dpr`, `scrollX/Y` | a click takes these CSS pixels, not pixel positions measured on the image; at a 2× device ratio the two differ by a factor of two and the click lands elsewhere |
+| `annotate: true` | a numbered outline around every interactive element, capped at 60, plus a list of `{n, tag, role, name, box}` — so the model says "click 7" instead of estimating a coordinate from pixels |
+| `grid: true` | labelled 100 px grid for the cases where nothing is addressable at all |
+| `scale` | scales the image only; reported boxes stay CSS pixels |
+
+Measured 2026-12-09 on a fresh Google Sheet: viewport 1440×760, device ratio 2, 51 numbered controls returned with boxes and names, image 293 KB. The guard suite asserts that the mapping equals the page's own `innerWidth`, `innerHeight` and `devicePixelRatio` — a picture whose mapping is wrong is worse than no picture, because the click that follows fails somewhere unrelated.
+
+Known limit: the overlays are `position: fixed`, so a `fullPage` capture beyond the viewport depends on how Chrome lays out fixed elements under `captureBeyondViewport`; the annotation is reliable in the viewport.
+
 ## Typing into apps that do not have inputs
 
 `pi_type` normally takes a selector. Omit it — or pass `into: "focused"` — and the text is inserted into whatever holds the caret, through the browser's insert-text path rather than one key event per character.
@@ -255,7 +273,7 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 49 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/guards.mjs` — 52 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
 - **`test/unit.mjs` — 6 assertions**, no browser and no bridge: the rules that must hold whatever Chrome does, starting with the tab record — a tab that refuses to close stays in it, is not unmarked, and the refused set says so. This is how the branch that used to be untestable ("a browser that misbehaves on demand") is now covered: the loop is a pure function in `extension/lib/closeTabs.js`, tested with a remover that throws.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
