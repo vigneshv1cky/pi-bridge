@@ -4,7 +4,10 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Eleven commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Twelve commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+
+Install
+- A fresh clone can start the extension. The worker imports the build stamp statically, the stamp was gitignored and written only by a running server, and the README loaded the extension before starting one, so Chrome could not register the worker. `pnpm install` now writes the stamp through `stamp.mjs`, which the server also uses, and the README installs first.
 
 Tab ownership
 - The tab record is discarded when Chrome starts. It lives in durable storage so that an extension reload cannot lose it, but durable storage outlives the browser as well, and Chrome numbers tabs afresh in every session: a record from the previous session survived a restart, and the first close-all after it could close whichever of the owner's tabs had been given a recorded number. An extension reload or update still keeps the record.
@@ -27,6 +30,7 @@ Tools
 
 Tests
 - Eight unit assertions cover the record and close-all's list. Five of them failed against the code they replace.
+- A parity assertion fails unless every module the extension imports is tracked by git or written by the install step; it failed on the build stamp before the install step wrote it. Eleven parity assertions now.
 - Eight guard assertions on a page whose submit button carries its label in an inner element, with a form inside a shadow root that only the accessibility tree reaches: seven refusals, all of which failed against the code they replace, and a plain button with an inner label that must still click. Sixty-eight assertions now. Four unit assertions cover the check's decisions, eighteen in all.
 - The README's benchmark table is compared with the newest committed run, row for row, along with both four-page figures. The table had been transcribed by hand and disagreed with its own result file in all nine rows.
 - Every parity check fails when its harvest is empty. Five of them passed over nothing, so a renamed marker or a changed quote style disarmed the suite while it printed passes, and the six harvest sizes are now printed on every run.

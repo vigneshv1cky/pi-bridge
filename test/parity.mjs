@@ -3,6 +3,7 @@
 // tool"), a mapping with no handler (hangs or crashes), an argument named for the wire
 // envelope (the `type` collision), and a README table that drifts from the source.
 import fs from 'node:fs';
+import path from 'node:path';
 
 const server = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
 const ext = fs.readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
@@ -206,6 +207,33 @@ for (const n of prose) {
 let proseDetail = proseFaults.join('; ');
 if (prose.length && proseFaults.length && bulkMedian !== null) proseDetail += olderRunQuoting(Number(prose[0]));
 check('the prose four-page figure equals the bulk read median', proseFaults.length === 0, proseDetail);
+
+// ---- a fresh clone can start the extension -------------------------------------
+// A clone holds what git tracks plus what the install step writes, and nothing a running server
+// produces. The worker imports its modules statically, and one import that resolves to neither
+// fails the worker's registration outright: on 2026-12-10 the build stamp was gitignored and
+// written only by the server, while the README loaded the extension before starting it.
+const repoRoot = new URL('../', import.meta.url).pathname;
+const trackedFiles = new Set(execFileSync('git', ['ls-files', 'extension'], { cwd: repoRoot, encoding: 'utf8' }).split('\n').filter(Boolean));
+const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const stampUrl = new URL('../stamp.mjs', import.meta.url);
+const stampTarget = ((fs.existsSync(stampUrl) ? fs.readFileSync(stampUrl, 'utf8') : '').match(/STAMP_FILE = '([^']+)'/) || [])[1];
+const installWrites = /\bnode stamp\.mjs\b/.test(String((pkg.scripts || {}).postinstall || '')) && stampTarget ? [stampTarget] : [];
+const importers = ['extension/background.js', 'extension/popup.js',
+  ...fs.readdirSync(new URL('../extension/lib/', import.meta.url)).filter((f) => f.endsWith('.js')).map((f) => 'extension/lib/' + f)];
+const importTargets = [];
+for (const file of importers) {
+  const src = fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  for (const m of src.matchAll(/^\s*import\s[^'"\n]*?from\s+['"](\.{1,2}\/[^'"]+)['"]/gm)) {
+    importTargets.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
+  }
+}
+const unreachable = [...new Set(importTargets)].filter((t) => !trackedFiles.has(t) && !installWrites.includes(t));
+check('every module the extension imports is in the repository or written by the install step',
+  importTargets.length > 0 && unreachable.length === 0,
+  importTargets.length === 0 ? 'the import harvest came back empty'
+    : unreachable.map((t) => `${t} is neither tracked by git nor written by the install step`).join('; '),
+  `imports ${importTargets.length}`);
 
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);

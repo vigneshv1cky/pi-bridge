@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "test": "node test/unit.mjs && node test/parity.mjs && node test/guards.mjs",
-    "bench": "node bench/bench.mjs"
+    "bench": "node bench/bench.mjs",
+    "postinstall": "node stamp.mjs"
   }
 }
