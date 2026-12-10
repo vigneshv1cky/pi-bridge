@@ -2,6 +2,22 @@
 
 Plain record of what changed and why. Dates are the day the change landed.
 
+## Unreleased — 2026-12-10
+
+Nine commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+
+Tools
+- The JSON catcher attaches through the shared helper. It used to attach the debugger itself, so page setup never ran and a page that raised a dialog before its fetch was never answered: measured on one such page, the call ended at the 45 s deadline with no body and no dialog recorded, and now returns the body in 2.1 s with the alert logged as dismissed.
+- The local-scheme exception is an argument of the command that asks for it, not a flag left on the lookup function. One deliberate exception no longer outlives its command and silently covers a later one.
+- The server, the handshake and the HAR creator report the version from `package.json` and the manifest. A client was told 0.1.0 by a build whose manifest said 0.2.0. A missing manifest now stops the server at startup instead of letting it report a guess.
+- Two declarations nothing called, the activation option three call sites passed to a helper that never read it, and the stale `extension/lib/build.json` are gone. The comment above the helper now describes what it does.
+
+Tests
+- The README's benchmark table is compared with the newest committed run, row for row, along with both four-page figures. The table had been transcribed by hand and disagreed with its own result file in all nine rows.
+- Every parity check fails when its harvest is empty. Five of them passed over nothing, so a renamed marker or a changed quote style disarmed the suite while it printed passes, and the six harvest sizes are now printed on every run.
+- The guard suite serves a page that alerts before it fetches and requires three things of one call: no error, the JSON body caught, and an alert of that kind recorded against the tab the call opened. The third cannot pass by accident.
+- The cmd+A assertion waits up to 600 ms for a selection the renderer may apply after the key's reply, in place of a single immediate read, and its failure detail says what held focus and how long it waited. The failure that prompted this was seen once and did not reproduce in ten runs here, so the wait removes a possible race rather than a confirmed one. A failing run now prints the names of the failed assertions; it printed only a total, so one 59-of-60 run could not be diagnosed after the fact.
+
 ## 0.2.0 — 2026-12-10
 
 Closing and ownership
