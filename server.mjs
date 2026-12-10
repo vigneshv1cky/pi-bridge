@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
 const VERSION = '0.1.0';
@@ -84,6 +85,7 @@ wss.on('error', (e) => {
 
 wss.on('connection', (ws) => {
   extension = ws;
+
   ws.on('message', (raw) => {
     let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.hello) return;
@@ -506,6 +508,27 @@ function innerRefusal(r) {
 // a documented root that does not exist is a root that refuses everything
 try { fs.mkdirSync(path.join(os.homedir(), '.pi-bridge', 'uploads'), { recursive: true, mode: 0o700 }); } catch { /* best effort */ }
 
+// ---- which build is the browser actually running? -----------------------------
+// The extension cannot read git, and a manual reload means the worker can be older than
+// the files on disk. The server stamps its own HEAD into the extension folder, the worker
+// reports it back, and the status call compares the two (2026-12-09).
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+function stamp() {
+  try {
+    const commit = execSync('git rev-parse --short HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
+    const dirty = execSync('git status --porcelain -- extension', { cwd: ROOT, encoding: 'utf8' }).trim().length > 0;
+    return { commit, dirty, at: new Date().toISOString() };
+  } catch { return { commit: 'unknown', dirty: false, at: new Date().toISOString() }; }
+}
+let BUILD = stamp();
+// written at start and on every change: a worker reads it once when it starts, so what it
+// reports is what was on disk at load time — not what the server believes now
+function writeStamp() {
+  BUILD = stamp();
+  try { fs.writeFileSync(path.join(ROOT, 'extension', 'lib', 'build.json'), JSON.stringify(BUILD)); } catch { /* not fatal */ }
+}
+writeStamp();
+
 const STARTED = Date.now();
 const seenGroupIds = new Set();
 
@@ -552,8 +575,15 @@ async function callToolInner(name, args = {}) {
     const connected = !!extension && extension.readyState === 1;
     let remote = null;
     if (connected) remote = await send({ type: 'status' }).then(r => (r.ok ? r.result : null)).catch(() => null);
+    // the worker reports what it was loaded with; the files on disk are measured now, so an
+    // uncommitted edit counts as a different build from the one the worker started from
+    const running = remote && remote.build ? remote.build : 'unknown';
+    const now = stamp();
+    const stale = connected && running !== 'unknown' && (running !== now.commit || (!!remote.buildDirty !== now.dirty));
     return { content: [{ type: 'text', text: JSON.stringify({
       connected, port: PORT, uptimeSec: Math.round((Date.now() - STARTED) / 1000),
+      onDisk: now.commit, onDiskDirty: now.dirty, running,
+      ...(stale ? { staleBuild: true, fix: 'reload Pi Bridge from chrome://extensions: the worker predates the files on disk' } : {}),
       extension: remote || 'no status reply',
     }) }] };
   }
@@ -916,7 +946,8 @@ if (process.env.PI_BRIDGE_WATCH !== '0') {
         const dir = join(dirname(fileURLToPath(import.meta.url)), 'extension');
         let timer;
         try {
-          watch(dir, { recursive: true }, () => {
+          watch(dir, { recursive: true }, (_event, file) => {
+
             clearTimeout(timer);
             timer = setTimeout(async () => {
               if (waiting.size) return;                 // never interrupt a command
@@ -926,6 +957,7 @@ if (process.env.PI_BRIDGE_WATCH !== '0') {
               // stayed dead until the owner clicked reload in chrome://extensions — and the
               // blanking and reset that came first closed his tabs and raised a "leave site?"
               // prompt while it did. Say what changed and let him choose the moment.
+              writeStamp();
               process.stderr.write('extension changed: reload Pi Bridge from chrome://extensions to activate it\n');
             }, 400);
           });

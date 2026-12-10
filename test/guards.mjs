@@ -301,6 +301,9 @@ check('a press carrying text sends no Enter first',
   /X/.test(keyState.raw.value.value) && keyState.raw.value.enters === 0,
   JSON.stringify(keyState.raw.value));
 await call('pi_press', { key: 'a', modifiers: ['cmd'] });
+r = await call('pi_press', { text: 'AB12' });
+const longState = await call('pi_eval', { code: "document.getElementById('keys').value", world: 'main', confirm: true });
+check('text longer than three characters is accepted', /AB12/.test(longState.raw.value), JSON.stringify({ value: longState.raw.value, reply: r.text.slice(0, 60) }));
 const selLen = await call('pi_eval', { code: 'String(window.getSelection()).length', world: 'main', confirm: true });
 check('cmd+A selects the field, not just presses a key', selLen.raw.value > 5, String(selLen.raw.value));
 

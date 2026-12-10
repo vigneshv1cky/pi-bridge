@@ -1,6 +1,12 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
 const PORT = 8791;
+// the commit this worker was loaded from, stamped into the extension folder by the server:
+// with reloads now manual, "did the reload take?" stops being a guess
+let BUILD = { commit: 'unknown' };
+// read once, at startup: the file is the only record of what was on disk when this worker
+// was loaded, which is exactly the question "did the reload take?"
+fetch(chrome.runtime.getURL('lib/build.json')).then((r) => r.json()).then((b) => { BUILD = b; }).catch(() => undefined);
 let TOKEN = null;        // pasted once into the popup, kept in chrome.storage.local
 const GROUP_TITLE = 'Pi';
 const IDLE_MS = 120000;          // a tab unused this long may be reused
@@ -1680,7 +1686,7 @@ async function handle(cmd) {
         owners: [...owners.entries()].map(([t, set]) => t + ':' + [...set].join('+')) };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
-      return { version: chrome.runtime.getManifest().version, window: agentWindow,
+      return { version: chrome.runtime.getManifest().version, build: BUILD.commit, buildDirty: !!BUILD.dirty, window: agentWindow,
                piWindows: piWindows.length, windows: all.length,
                tabs: [...opened].length, idleReuseMs: IDLE_MS, port: PORT, ...guards };
     }
@@ -2228,17 +2234,29 @@ async function handle(cmd) {
         const named = commands ? { commands } : {};
         // a swallowed dispatch used to be reported as a trusted press
         // the key events are the action itself, so a retry would type or submit twice
+        // Chrome allows at most three characters in a key event's text field and rejects a
+        // longer one outright with "Invalid 'text' parameter", which is how typing "AB12"
+        // failed. A string therefore goes out one code point per char event, split with
+        // Array.from and not by UTF-16 unit, so an emoji stays one glyph instead of two
+        // broken halves. One code point is still exactly one event, as before.
+        const sendChars = async (target, text, extra) => {
+          for (const glyph of Array.from(String(text))) {
+            await cdp(target, 'Input.dispatchKeyEvent',
+              { type: 'char', ...extra, text: glyph, unmodifiedText: glyph });
+          }
+        };
         const sent = await withDebugger(id, async (target) => {
           if (typing) {
             // the characters alone: no key is pressed before or after them
-            await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', modifiers: mods,
-                                                          text: cmd.text, unmodifiedText: cmd.text });
+            await sendChars(target, cmd.text, { modifiers: mods });
             return;
           }
           // the character belongs to the char event alone: sending it on keyDown as well
           // inserts every keystroke twice in a rich editor, which showed up as "HHeelllloo"
+          // the deliberate key+text pair (Enter with '\r', Tab with '\t') is one code point,
+          // so it stays one event; a longer cmd.text is sent one code point at a time
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...named });
-          if (charText) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: charText, unmodifiedText: charText });
+          if (charText) await sendChars(target, charText, { ...base, ...named });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base, ...named });
         }, { retry: false }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
