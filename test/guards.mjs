@@ -191,8 +191,11 @@ r = await call('pi_history', { direction: 'back' });
 check('history: back reaches the previous entry', r.raw.ok === true && r.raw.index === 0, r.text);
 r = await call('pi_history', { direction: 'forward' });
 check('history: forward returns', r.raw.ok === true && r.raw.index === 1, r.text);
-r = await call('pi_handoff', {});
-check('handoff without confirm: refused', r.isError && r.raw.refused === 'focus', r.text);
+// a handoff waits and takes nothing, so it needs no confirmation; what must hold is that
+// it answers rather than demanding a yes, and that the focus assertion below still passes
+r = await call('pi_handoff', { until: 'selector', untilSelector: '#nothing-here', timeoutMs: 500 });
+check('handoff waits without confirmation and takes no focus',
+  !r.isError && typeof r.raw.done === 'boolean', r.text);
 
 // 10d2: the handoff cannot call an unreadable page a finished sign-in
 // the tab is closed underneath a running handoff, which is the one case that must not

@@ -5,6 +5,7 @@ let TOKEN = null;        // pasted once into the popup, kept in chrome.storage.l
 const GROUP_TITLE = 'Pi';
 const IDLE_MS = 120000;          // a tab unused this long may be reused
 let agentWindow;
+let keeperTabId;         // the blank tab closeAll leaves in a kept window: ours, but never in `opened`
 let socket;
 let connectGeneration = 0;        // bumped by every attempt; a handler from an older attempt is dead
 const navFrom = new Map();       // tabId -> the url it was at before the navigation started
@@ -552,8 +553,10 @@ async function setUpAttachment(target) {
   // window in front of whatever the owner is doing. Activating the tab is enough.
 
   await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
-  // the rules outlive a detach as entries on the tab, and Fetch is what enforces them, so
-  // the domain is switched back on or pi_intercept reports rules that requests walk past
+  // A rule is an entry on the tab, not on the session, so a detach does not drop it and
+  // Fetch is the only thing that enforces it: the domain is switched back on whenever a rule
+  // remains for this tab. Only pi_intercept with clear removes a rule, which is what makes
+  // interception survive a reload or the owner opening devtools.
   if (interceptRules.some((r) => r.tabId === target.tabId)) {
     await cdp(target, 'Fetch.enable', { patterns: [{ urlPattern: '*' }] }).catch(() => undefined);
   }
@@ -589,6 +592,33 @@ async function release(tabId, who) {
 // so the attachment is kept for the life of the tab rather than cycled per action
 const attachedTabs = new Set();
 
+// A claim this extension cannot honour is dropped before the failing call returns: a tab
+// recorded as attached but unusable makes every later call skip the attach and fail alike
+function dropClaim(tabId) {
+  attachedTabs.delete(tabId);
+  owners.delete(tabId);
+}
+
+// A dead session takes everything it was filling with it, so the record of the attachment,
+// what the tab owned and the buffers it fed are cleared together. One cleanup, used by the
+// listener that hears a detach and by the call that finds the session gone, leaves the same
+// state behind either way instead of leaving a watcher that reads as live and is not.
+function forgetSession(tabId) {
+  dropClaim(tabId);
+  // an armed chooser lives on the session that armed it and could never be filled now, so
+  // its timer is stopped and the arm dropped rather than left to expire on its own
+  if (pendingChooser && pendingChooser.tabId === tabId) {
+    clearTimeout(pendingChooser.timer);
+    pendingChooser = null;
+  }
+  // the mirror must go too, or a later read presents a dead watcher as a live one
+  if (watched && watched.tabId === tabId) { watched = null; chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); }
+  if (recording && recording.tabId === tabId) {
+    lostRecording = { tabId: recording.tabId, session: recording.session, frames: recording.frames, at: Date.now() };
+    recording = null;
+  }
+}
+
 async function withDebugger(tabId, fn, opts = {}) {
   const target = { tabId };
   // a press or release sent to a tab that is not in front is discarded silently, while
@@ -614,11 +644,12 @@ async function withDebugger(tabId, fn, opts = {}) {
     // an expression that outlived its timeout is not a stale attachment: retrying it would
     // detach the very session that is about to report the timeout
     if (!stale || opts.retry === false) {
-      // no work is repeated, but the record of a dead attachment is cleared first: kept, it
-      // makes every later call skip the attach and fail the same way
+      // no work is repeated, but a dead attachment is forgotten first, with everything it was
+      // feeding: kept, the record makes every later call skip the attach and fail the same
+      // way, and what the tab owned outlives a session that can no longer answer for it
       if (stale) {
         await chrome.debugger.detach(target).catch(() => undefined);
-        attachedTabs.delete(tabId);
+        forgetSession(tabId);
       }
       throw e;
     }
@@ -657,34 +688,27 @@ async function ensureAttached(tabId) {
     attachedTabs.delete(tabId);
   }
   try { await chrome.debugger.attach(target, '1.3'); }
-  catch (e) { if (!/already attached/i.test(String(e && e.message))) return false; }
+  catch (e) {
+    // a claim that could not be made is not left in the record to be trusted later
+    if (!/already attached/i.test(String(e && e.message))) { dropClaim(tabId); return false; }
+  }
   attachedTabs.add(tabId);
   await setUpAttachment(target);
   // the same proof on the new attachment: a tab that still cannot answer is not usable, and
-  // the caller then reports that rather than sending work into a session that is not there
-  try { await probe(); } catch { return false; }
+  // the caller then reports that rather than sending work into a session that is not there.
+  // The claim goes first, or the next call skips the attach and fails in the same place
+  try { await probe(); } catch { dropClaim(tabId); return false; }
   return true;
 }
 
-// an attachment can die on its own — a reload, a crash, the owner opening devtools —
-// and the buffers it was filling are then fiction, so say so instead of pretending
+// An attachment can die on its own — a reload, a crash, the owner opening devtools — and
+// the buffers it was filling are then fiction, so the tab's session is forgotten here.
+// The interception rules are deliberately NOT dropped: a rule is an entry on the tab rather
+// than on the session, and setUpAttachment switches Fetch back on for a fresh attachment, so
+// a detach never ends interception. Only pi_intercept with clear removes a rule.
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId) { attachedTabs.delete(source.tabId); owners.delete(source.tabId); }
-  // a rule on a tab that is no longer attached is enforced by nothing, so the record goes
-  // with the attachment instead of arming a pattern that every request passes through
-  if (source.tabId) interceptRules = interceptRules.filter((r) => r.tabId !== source.tabId);
-  // an armed chooser lives on the session that armed it and could never be filled now, so
-  // its timer is stopped and the arm dropped rather than left to expire on its own
-  if (pendingChooser && source.tabId && pendingChooser.tabId === source.tabId) {
-    clearTimeout(pendingChooser.timer);
-    pendingChooser = null;
-  }
-  // the mirror must go too, or a later read presents a dead watcher as a live one
-  if (watched && source.tabId === watched.tabId) { watched = null; chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); }
-  if (recording && source.tabId === recording.tabId) {
-    lostRecording = { tabId: recording.tabId, session: recording.session, frames: recording.frames, at: Date.now() };
-    recording = null;
-  }
+  if (!source.tabId) return;
+  forgetSession(source.tabId);
 });
 
 async function trustedClick(tabId, rect) {
@@ -1004,10 +1028,17 @@ async function handle(cmd) {
           }
           // if the offset cannot be resolved, a click inside the frame still does something
           if (hit.backendNodeId) {
-            // the element is clicked for real, so a retry would click it a second time
-            const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId), { retry: false }).catch(() => false);
+            // the element is clicked for real, so a retry would click it a second time; a click
+            // that did not happen is reported as one that did not, with the reason it failed
+            let why;
+            const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId), { retry: false })
+              .catch((e) => { why = String((e && e.message) || e); return false; });
             lastUsed.set(id, Date.now());
-            return { tabId: id, ok: viaTree, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
+            if (viaTree !== true) {
+              return { tabId: id, ok: false, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false,
+                       why: why || 'the click inside the frame did not happen' };
+            }
+            return { tabId: id, ok: true, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
           }
         }
         if (cmd.confirm !== true) {
@@ -1700,11 +1731,18 @@ async function handle(cmd) {
           const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
           if (ok) unmarkOpened(id);
         }
+        // the keeper tab closeAll left behind is ours too, and it sits in this window on
+        // purpose: counted as a tab of someone else's, it keeps its window alive forever
+        if (typeof keeperTabId === 'number') {
+          await chrome.tabs.remove(keeperTabId).then(() => { keeperTabId = undefined; }).catch(() => undefined);
+        }
         const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
         // only remove the window once it holds no tab of anyone's, and no group survives in it
         const groupsLeft = (await chrome.tabGroups.query({ windowId: agentWindow }).catch(() => [])).length;
-        if (!left.length && !groupsLeft) await chrome.windows.remove(agentWindow).catch(() => undefined);
-        if (!left.length && !groupsLeft) agentWindow = undefined;
+        if (!left.length && !groupsLeft) {
+          await chrome.windows.remove(agentWindow).catch(() => undefined);
+          agentWindow = undefined; keeperTabId = undefined;
+        }
       }
       // the sweep is decided from the record, so it runs before the record is cleared
       let swept = 0;
@@ -1715,7 +1753,7 @@ async function handle(cmd) {
         const ours = tabs.length > 0 && tabs.every((t) => opened.has(t.id));
         if (ours && !w.focused) { await chrome.windows.remove(w.id).catch(() => undefined); swept++; }
       }
-      opened.clear(); agentWindow = undefined;
+      opened.clear(); agentWindow = undefined; keeperTabId = undefined;
       await chrome.storage.session.remove(STORE).catch(() => undefined);
       return { strayWindowsClosed: closed, blankWindowsSwept: swept, windowsLeft: (await windowsWithPiGroup()).length };
     }
@@ -2559,7 +2597,7 @@ async function handle(cmd) {
         unmarkOpened(cmd.tabId);
         if (agentWindow !== undefined && opened.size === 0) {
           const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
-          if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; }
+          if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; keeperTabId = undefined; }
         }
       }
       return { closed: cmd.tabId };
@@ -2577,6 +2615,10 @@ async function handle(cmd) {
         const existing = (await chrome.tabs.query({ windowId: agentWindow }).catch(() => []))
           .find((t) => t.id && !opened.has(t.id) && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
         kept = existing || await chrome.tabs.create({ url: 'about:blank', active: false, windowId: agentWindow }).catch(() => null);
+        // the keeper is deliberately not in `opened`, so its id is remembered here: without it
+        // a reset cannot tell the keeper from a tab of the owner's, and the window it holds
+        // open is never removed, which leaves one orphaned Pi window per reload
+        if (kept && typeof kept.id === 'number') keeperTabId = kept.id;
       }
       // a tab that refuses to close stays in the record: clearing the set wholesale made the
       // survivors unprovable, and a window of them unclosable by any tool
@@ -2593,7 +2635,7 @@ async function handle(cmd) {
         // whenever one is left behind
         if (!groupsLeft && refused.length === 0) {
           await chrome.windows.remove(agentWindow).catch(() => undefined);
-          agentWindow = undefined; windowClosed = true;
+          agentWindow = undefined; keeperTabId = undefined; windowClosed = true;
         }
       }
       return { refused, closed: ids.length - refused.length, windowClosed, windowKept: windowClosed ? null : agentWindow };
