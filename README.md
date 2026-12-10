@@ -45,7 +45,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 
 | Tool | What it does |
 |---|---|
-| `pi_navigate` | Open a URL in its own window without taking focus. Reuses an idle tab when one is free, and asking for the same page twice costs 2 ms. |
+| `pi_navigate` | Open a URL in its own window without taking focus. Reuses an idle tab when one is free, and asking for the same page twice costs 1.4 ms, measured. |
 | `pi_status` | Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a  |
 | `pi_json` | Catch the JSON a page fetches for itself. Usually cleaner than scraping markup: fields arrive labelled and layout changes do not break it. |
 | `pi_collect` | Walk a paginated list: extract rows, click the next control, repeat until it disappears. Returns every row it saw. |
@@ -67,7 +67,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_reset` | Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups. |
 | `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
-| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Roughly four times faster than asking one at a time for a handfu |
+| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. About 1.2 times faster than asking one at a time in the benchmar |
 | `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
 | `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
 | `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
@@ -261,9 +261,7 @@ Two honest notes: the timeout is enforced by the browser, so a blocking loop is 
 
 ## Windows and tabs
 
-The bridge creates one window with focus off. What it guarantees is closing, activating and creating, not every interaction: a call that picks the tab itself — no `tabId` given — stays inside Pi's window and Pi's record, while a call given a `tabId` acts on that tab, the owner's included. Twenty-nine paths take the id as given without consulting the record, among them click, text, type, scroll, eval, style and metrics; starting a recording and a screenshot also demand Pi's window and refuse a tab outside it (`refused: not-my-window`); and `pi_close` is the one path that checks the record, refusing a tab outside it unless `force` and `confirm` both arrive as true. `pi_dialogs` accepts a `tabId` and ignores it, answering from the bridge-wide dialog log. `pi_inventory` is read-only and lists every window and tab, including the owner's. `pi_close_all` closes the tabs in its record **and** every tab in the Pi group it created or joined — the worker joins an existing group titled Pi and adopts it, so that group's tabs are closed too. It is never a sweep of the window: a tab outside the record and outside Pi's group survives, and the window is kept while such a tab remains, as it is when a close was refused or a group is still in the window. An existing window is reused on two paths, and only one of them proves anything. A remembered window id is taken after a bare existence check — Chrome is asked whether that window still exists, and it is adopted with its tabs unexamined. The scan for a window holding a Pi group is the strict one: it reuses a window only when every tab in it is provable — in the record, or blank with nothing pending — and an empty window is skipped rather than reused, so a group merely *named* Pi cannot turn the owner's window into Pi's. `pi_close_stray` closes a window only when every tab in it is in the tab record **and** in a Pi group; `pi_close_window` closes one only when its tabs are exactly the urls given.
-
-The one-line summary of `pi_close_all` in the generated tool table comes from `server.mjs` and still says "a group it did not create"; the worker also closes a group it joined, which is what this section describes.
+The bridge creates one window with focus off. What it guarantees is closing, activating and creating, not every interaction: a call that picks the tab itself — no `tabId` given — stays inside Pi's window and Pi's record, while a call given a `tabId` acts on that tab, the owner's included. Twenty-nine paths take the id as given without consulting the record, among them click, text, type, scroll, eval, style and metrics; starting a recording and a screenshot also demand Pi's window and refuse a tab outside it (`refused: not-my-window`); and `pi_close` is the one path that checks the record, refusing a tab outside it unless `force` and `confirm` both arrive as true. `pi_dialogs` reports the dialogs of the pages Pi drove, and its `clear` option empties the log. `pi_inventory` is read-only and lists every window and tab, including the owner's. `pi_close_all` closes the tabs in its record **and** every tab in the Pi group it created or joined — the worker joins an existing group titled Pi and adopts it, so that group's tabs are closed too. It is never a sweep of the window: a tab outside the record and outside Pi's group survives, and the window is kept while such a tab remains, as it is when a close was refused or a group is still in the window. An existing window is reused on two paths, and only one of them proves anything. A remembered window id is taken after a bare existence check — Chrome is asked whether that window still exists, and it is adopted with its tabs unexamined. The scan for a window holding a Pi group is the strict one: it reuses a window only when every tab in it is provable — in the record, or blank with nothing pending — and an empty window is skipped rather than reused, so a group merely *named* Pi cannot turn the owner's window into Pi's. `pi_close_stray` closes a window only when every tab in it is in the tab record **and** in a Pi group; `pi_close_window` closes one only when its tabs are exactly the urls given.
 
 The list of tabs the bridge opened is mirrored to **durable** storage, not session: a reload clears session storage, and a cleared record is how `close_all` stopped recognising its own tabs on 2026-12-09. A window older than the record can still be closed by naming its urls.
 
@@ -303,15 +301,15 @@ Nine runs per row after two warm-ups, median reported, all samples kept:
 
 | Row | Median (ms) | Min | Max |
 |---|---:|---:|---:|
-| Read page text | 0.9 | 0.7 | 1.6 |
-| Evaluate one expression in the isolated world | 1.2 | 1.0 | 3.9 |
-| Click an ordinary link by selector | 14.1 | 12.9 | 15.7 |
-| Click a link by its visible label | 13.7 | 11.2 | 16.2 |
-| Type five characters into the focused field | 1.6 | 1.4 | 2.0 |
-| Screenshot the viewport (JPEG) | 30.9 | 25.7 | 1293.2 |
-| Look: screenshot plus element mapping | 49.8 | 48.7 | 68.0 |
-| Bulk read four local pages | 133.9 | 131.9 | 135.7 |
-| Navigate and wait for load | 40.4 | 37.5 | 42.7 |
+| Read page text | 1.0 | 0.8 | 1.2 |
+| Evaluate one expression in the isolated world | 1.5 | 1.3 | 4.4 |
+| Click an ordinary link by selector | 14.4 | 12.9 | 15.1 |
+| Click a link by its visible label | 14.9 | 13.7 | 16.2 |
+| Type five characters into the focused field | 1.9 | 1.5 | 2.3 |
+| Screenshot the viewport (JPEG) | 31.5 | 27.6 | 1274.4 |
+| Look: screenshot plus element mapping | 49.2 | 47.6 | 51.8 |
+| Bulk read four local pages | 136.8 | 133.6 | 138.8 |
+| Navigate and wait for load | 41.5 | 38.1 | 42.6 |
 
 Measured 2026-12-10 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `9501550`
 and a loopback page served by the bench itself; the numbers include the browser round trip. The

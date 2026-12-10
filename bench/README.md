@@ -93,8 +93,9 @@ The screenshot row deserves its own sentence: Chrome allows two viewport
 captures per second. In a back-to-back burst, the call after the second within a
 second pays the tool's retry ladder of roughly 1.2 seconds before its debugger
 fallback, so one call in every three pays the stall and the two between it return
-on the fast path: the 2026-12-10 samples run 1280, 31, 27, 1272, 36, 26, 1293, 29,
-30 ms. The median is the fast path; all samples are in the JSON. `pi_look` captures
+on the fast path. The note beside that row in each result file lists that run's
+nine samples, so the pattern is checked against the numbers rather than taken on
+trust. The median is the fast path; all samples are in the JSON. `pi_look` captures
 through the debugger directly and does not pay this cap.
 
 ## Results

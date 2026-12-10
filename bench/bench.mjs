@@ -168,7 +168,7 @@ async function measure(row) {
     medianMs: round1(sorted[Math.floor(sorted.length / 2)]),
     minMs: sorted[0],
     maxMs: sorted[sorted.length - 1],
-    ...(row.note ? { note: row.note } : {}),
+    ...(row.note ? { note: typeof row.note === 'function' ? row.note(samples) : row.note } : {}),
   };
   console.log(`  ${row.id}. ${row.row}: ${out.medianMs} ms median (range ${out.minMs}–${out.maxMs})`);
   return out;
@@ -325,11 +325,10 @@ try {
         return r;
       } },
     { id: 6, row: 'Screenshot the viewport (JPEG)', tool: 'pi_screenshot',
-      note: 'Chrome allows two viewport captures per second. In a back-to-back burst, every call after '
+      note: (samples) => 'Chrome allows two viewport captures per second. In a back-to-back burst, every call after '
         + 'the second within a second pays the tool\'s retry ladder (~1.2 s) before its debugger fallback, '
         + 'so one call in every three pays the stall and the two between it return on the fast path: '
-        + 'the 2026-12-10 samples run 1280, 31, 27, 1272, 36, 26, 1293, 29, 30 ms. The median is the '
-        + 'fast path; all samples are in the JSON.',
+        + 'this run\'s samples are ' + samples.join(', ') + ' ms. The median is the fast path; all samples are in the JSON.',
       run: async () => {
         const r = await call('pi_screenshot', { tabId: mainTab });
         must(!r.isError && r.image && r.image.mimeType === 'image/jpeg' && r.image.bytes > 5000,
@@ -399,17 +398,11 @@ try {
         : `expected an intercepted refusal naming "Bench overlay"; isError=${r.isError} ${r.text.slice(0, 160)}` });
   }
 
-  // 11: a tab outside the record is refused, and the tab is still there after.
-  // The id is taken from the owner's real tabs rather than invented, so the test
-  // proves the refusal protects a tab that exists
+  // 11: a close outside the record is refused. The id is fabricated rather than
+  // taken from the owner's tabs: a benchmark must never aim a destructive call
+  // at a live tab, so an invented id still proves the record check while keeping
+  // the blast radius at nothing if the check ever regresses
   {
-    const inv = await call('pi_inventory');
-    const all = [];
-    for (const w of (inv.raw && inv.raw.windows) || []) for (const t of w.list || []) all.push({ ...t, windowId: w.id });
-    const foreign = all.find((t) => t.mine === false);
-    // A fabricated id only: a benchmark must never aim a destructive call at a real tab.
-    // The refusal proves the record check without putting the runner's own mail at risk if
-    // the check ever regresses (2026-12-10).
     const r = await call('pi_close', { tabId: 2147483000 });
     const pass = r.isError && r.raw && r.raw.refused === 'not-mine';
     checks.push({ id: 11, check: 'Close of a tab outside the record is refused', pass,
