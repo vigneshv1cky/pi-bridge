@@ -2,7 +2,7 @@
 
 A Chrome extension and an MCP server that let an agent drive a browser in a window of its own. It creates, activates and closes only inside that window, and closes anything outside it only when force and confirm arrive together; it refuses the actions that can cost something without an explicit yes. The promise covers those three, not every interaction: a call that picks the tab itself stays inside Pi's window and Pi's record, while a tool handed a tab id acts on that tab, the owner's included.
 
-**56 tools.** Everything measured below was taken on this machine on 2026-12-09, and the sections that record a bug carry the date it was found.
+**56 tools.** Everything measured below was taken on this machine — the interaction and security figures on 2026-12-09, the benchmark on 2026-12-10 — and the sections that record a bug carry the date it was found.
 
 ## How it fits together
 
@@ -100,7 +100,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_screenshot` | Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length. |
 | `pi_tabs` | List the tabs Pi opened. Never includes the owner's tabs. |
 | `pi_close` | Close one tab Pi opened. A tab outside Pi's record is refused rather than closed; closing someone else's needs force and confirm together, and both ar |
-| `pi_close_all` | Close the tabs in Pi's record and its own group, then remove its window when nothing else is in it. It sweeps neither the window nor a group it did no |
+| `pi_close_all` | Close the tabs in Pi's record and its own group, then remove its window when nothing else is in it. It never sweeps the window; the group is the one i |
 <!-- tools:end -->
 
 ## Page content is data, and actions need a yes
@@ -289,8 +289,10 @@ The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and abou
 
 [![Pi Bridge on Glama](https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge/badges/score.svg)](https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge)
 
-The server is listed in the Glama registry, where you can browse its 56 tools, read the source tab,
-check the quality score, and try it in the online MCP Inspector before installing anything:
+The server is listed in the Glama registry. The page carries a snapshot of the tools, a schema tab, a
+source tab and a quality score; that snapshot trails this repository, so the tool table in this
+README, generated from the source, is authoritative for the list. There is no online inspection to
+try: the server is a local stdio process, not a URL the registry could reach.
 
 https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge
 
@@ -329,7 +331,7 @@ npm test
 
 Three suites, run together by `npm test`. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check and the unit check read files only and need neither.
 
-- **`test/guards.mjs` — 59 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, a covered control refused as intercepted, interception, the audit, the HAR, redirects, replays, history, a handoff that waits without confirming, the picture's mapping, a character that must not carry Enter, a ⌘ shortcut that must carry its command, history asserted by the pages it moves between rather than by an index a seed entry shifts, and that the run leaves neither a window nor a changed focus set behind.
+- **`test/guards.mjs` — 59 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, a covered control refused as intercepted, interception, the audit, the HAR, redirects, replays, history, a handoff that waits without confirming, the picture's mapping, a character that must not carry Enter, a ⌘ shortcut that must carry its command, history asserted by the pages it moves between rather than by an index a seed entry shifts, and that Pi's own window never becomes focused during the run. That last assertion is deliberately that narrow: the owner's own clicks change the focused set during a two-minute run, and macOS re-activates a window when Pi's last one closes, so a check on the whole set fired twice on events the bridge did not cause.
 - **`test/unit.mjs` — 6 assertions**, no browser and no bridge: the rules that must hold whatever Chrome does, starting with the tab record — a tab that refuses to close stays in it, is not unmarked, and the refused set says so. This is how the branch that used to be untestable ("a browser that misbehaves on demand") is now covered: the loop is a pure function in `extension/lib/closeTabs.js`, tested with a remover that throws.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 

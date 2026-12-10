@@ -371,7 +371,7 @@ const TOOLS = [
     tabId: { type: 'number' },
     force: { type: 'boolean', description: 'close a tab the record does not own; requires confirm as well' },
     confirm: { type: 'boolean', description: 'the explicit yes that force requires' } }, required: ['tabId'] } },
-  { name: 'pi_close_all', description: 'Close the tabs in Pi\'s record and its own group, then remove its window when nothing else is in it. It sweeps neither the window nor a group it did not create.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'pi_close_all', description: 'Close the tabs in Pi\'s record and its own group, then remove its window when nothing else is in it. It never sweeps the window; the group is the one it created, or one already titled Pi that it joined, and the record plus that group are its only claims.', inputSchema: { type: 'object', properties: {} } },
 ];
 
 const COMMAND = {

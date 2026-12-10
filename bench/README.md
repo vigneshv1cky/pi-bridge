@@ -66,7 +66,7 @@ The third group is pass or fail, not milliseconds:
 | # | Check | What passing means |
 |---:|---|---|
 | 10 | Covered click is refused | A click on the link under the overlay is refused as `intercepted`, and the refusal names the overlay in `landedOn` |
-| 11 | Close outside the record is refused | `pi_close` on one of the owner's real tabs returns `not-mine`, and the tab is still listed afterwards |
+| 11 | Close outside the record is refused | `pi_close` on a fabricated tab id returns `not-mine`. The id is invented on purpose rather than taken from the owner's tabs: a benchmark must never aim a destructive call at a live tab, so the fabricated id proves the record check while keeping the blast radius at nothing if the check ever regresses |
 | 12 | Focus invariant | Pi's own window is not focused before or after the run, and no window that was unfocused before is focused after |
 
 The focus row is a property of the run, not a score. It is measured from
@@ -92,9 +92,10 @@ published figure.
 The screenshot row deserves its own sentence: Chrome allows two viewport
 captures per second. In a back-to-back burst, the call after the second within a
 second pays the tool's retry ladder of roughly 1.2 seconds before its debugger
-fallback, so the samples alternate between the fast path and the stall. The
-median is the fast path; all samples are in the JSON. `pi_look` captures through
-the debugger directly and does not pay this cap.
+fallback, so one call in every three pays the stall and the two between it return
+on the fast path: the 2026-12-10 samples run 1280, 31, 27, 1272, 36, 26, 1293, 29,
+30 ms. The median is the fast path; all samples are in the JSON. `pi_look` captures
+through the debugger directly and does not pay this cap.
 
 ## Results
 
