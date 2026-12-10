@@ -384,8 +384,11 @@ check('a page origin is refused at the socket', socketRefusal === 403, String(so
 // nothing in the run may have taken focus. Measured before the tidy step: closing Pi's last
 // window makes Chrome activate one of its remaining windows, which is macOS, not a raise
 const focusAfter = await focusedNow();
-check('no window changed focus during the run',
-  JSON.stringify(focusAfter) === JSON.stringify(focusBefore),
+// the promise is that nothing the bridge does TAKES focus. A window that stops being
+// focused — the owner clicking elsewhere, or macOS moving it after a window closes — is not
+// a raise, and asserting equality made the test report the owner's own movement as a fault
+check('no window gained focus during the run',
+  focusAfter.every((id) => focusBefore.includes(id)),
   JSON.stringify({ before: focusBefore, after: focusAfter }));
 
 // a recording whose tab goes away must say so rather than assemble a film of the part

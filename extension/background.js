@@ -17,13 +17,15 @@ let connectGeneration = 0;        // bumped by every attempt; a handler from an 
 const navFrom = new Map();       // tabId -> the url it was at before the navigation started
 const lastUsed = new Map();      // tabId -> ms
 const OPENED_STORE = 'openedTabs';
-const opened = new Set();        // tabs this extension created, mirrored to session storage
+// mirrored to local storage, not session: a reload of the extension clears session storage,
+// and a cleared tab record is how close_all stops recognising tabs the bridge created itself
+const opened = new Set();        // tabs this extension created, mirrored to local storage
 let openedLoaded = false;
 
 async function loadOpened() {
   if (openedLoaded) return;
   openedLoaded = true;
-  const kept = (await chrome.storage.session.get(OPENED_STORE).catch(() => ({})))[OPENED_STORE];
+  const kept = (await chrome.storage.local.get(OPENED_STORE).catch(() => ({})))[OPENED_STORE];
   for (const id of kept || []) markOpened(id);
 }
 
@@ -31,7 +33,7 @@ function saveOpened() {
   // never write before the mirror has been read, or a fresh worker's empty set would
   // overwrite the record of tabs it did not know about yet
   if (!openedLoaded) return;
-  chrome.storage.session.set({ [OPENED_STORE]: [...opened] }).catch(() => undefined);
+  chrome.storage.local.set({ [OPENED_STORE]: [...opened] }).catch(() => undefined);
 }
 
 const log = (...a) => console.log('[pi-bridge]', ...a);
@@ -106,6 +108,25 @@ const cleanText = (t) => String(t || '').replace(/[\u200B-\u200D\u2060\uFEFF\u00
 // call from the agent is cancelled and reported rather than saved
 let armedDownloads = 0;
 const blockedDownloads = [];
+// a worker restart emptied the list while the cancellations it explains stood, so the
+// reasons are mirrored to local storage and read back once, the way the tab record is.
+// Local, not session: reloading the extension clears session storage, which was found by
+// observing this list empty after a reload whose cancellations still stood
+const BLOCKED_STORE = 'blockedDownloads';
+let blockedLoaded = false;
+
+async function loadBlocked() {
+  if (blockedLoaded) return;
+  blockedLoaded = true;
+  const kept = (await chrome.storage.local.get(BLOCKED_STORE).catch(() => ({})))[BLOCKED_STORE];
+  for (const b of kept || []) blockedDownloads.push(b);
+  if (blockedDownloads.length > 20) blockedDownloads.splice(0, blockedDownloads.length - 20);
+}
+
+function saveBlocked() {
+  chrome.storage.local.set({ [BLOCKED_STORE]: blockedDownloads.slice(-20) }).catch(() => undefined);
+}
+
 const lastInForm = new Map();   // tabId -> whether the last click landed on a form control
 let pendingChooser = null;   // { files, tabId, at, timer } armed by pi_upload, filled when the dialog opens
 const CHOOSER_MS = 60000;    // an arm that is never used must not stay live
@@ -131,8 +152,12 @@ chrome.downloads.onCreated.addListener(async (item) => {
   if (downloadEvents.length > 12) downloadEvents.shift();
   if (!mine || armedDownloads > 0) return;
   chrome.downloads.cancel(item.id).catch(() => undefined);
+  // the record this worker did not write is read before a new reason is added, so the
+  // push appends to it rather than replacing it
+  await loadBlocked();
   blockedDownloads.push({ url: String(item.url || '').slice(0, 160), bytes: item.fileSize || 0, at: Date.now() });
   if (blockedDownloads.length > 20) blockedDownloads.shift();
+  saveBlocked();
   log('blocked a download the page started on its own');
 });
 
@@ -1676,8 +1701,12 @@ async function handle(cmd) {
     }
     case 'status': {
       // refusals and cancelled downloads are part of the bridge's health, not noise
+      // the reasons outlive the worker that recorded them, so an interrupted entry still
+      // names what it was
+      await loadBlocked();
       const recentDownloads = (await chrome.downloads.search({ limit: 5, orderBy: ['-startTime'] }).catch(() => []))
-        .map((d) => ({ id: d.id, state: d.state, tabId: d.tabId, file: (d.filename || '').split('/').pop().slice(0, 40) }));
+        .map((d) => ({ id: d.id, state: d.state, tabId: d.tabId, file: (d.filename || '').split('/').pop().slice(0, 40),
+                       url: String(d.url || '').slice(0, 150), error: d.error || '', totalBytes: d.totalBytes || 0 }));
       const kept = (await chrome.storage.session.get(WATCH_STORE).catch(() => ({})))[WATCH_STORE];
       const guards = { blockedDownloads: blockedDownloads.slice(-8), downloadEvents: downloadEvents.slice(-6), recentDownloads,
         watchMirror: kept ? { tabId: kept.tabId, requests: (kept.requests || []).length, console: (kept.console || []).length } : null,
