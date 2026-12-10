@@ -1926,37 +1926,42 @@ async function handle(cmd) {
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
       markOpened(tab.id);
       if (GROUPING) await groupIt(tab.id);
-      const target = { tabId: tab.id };
-      await chrome.debugger.attach(target, '1.3');
-      try {
-        await chrome.debugger.sendCommand(target, 'Network.enable');
-        netWatch = { tabId: tab.id, ids: new Map() };
-        await chrome.tabs.update(tab.id, { url: cmd.url });
-        await waitReady(tab.id, 'interactive', cmd.timeout || 15000);
-        await new Promise(r => setTimeout(r, cmd.settle || 1500));
-        const want = cmd.include || 'json';
-        const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
-        const chosen = [...netWatch.ids.entries()]
-          .filter(([, m]) => (want === 'all' ? true : m.mime.includes('json')))
-          .filter(([, m]) => (filter ? filter.test(m.url) : true))
-          .slice(0, cmd.maxBodies || 6);
-        const bodies = [];
-        for (const [requestId, meta] of chosen) {
-          const r = await chrome.debugger.sendCommand(target, 'Network.getResponseBody', { requestId })
-            .catch(() => undefined);
-          if (!r || !r.body) continue;
-          const text = r.base64Encoded ? atob(r.body) : r.body;
-          if (text.length > (cmd.limit || 400000)) { bodies.push({ ...meta, skipped: text.length }); continue; }
-          let parsed;
-          try { parsed = JSON.parse(text); } catch { parsed = undefined; }
-          bodies.push({ ...meta, json: parsed, text: parsed === undefined ? text.slice(0, cmd.textLimit || 4000) : undefined });
+      // the helper owns the attachment: it records the tab and runs the setup a bare attach
+      // skipped, which is what answers page dialogs and makes focus emulation take effect.
+      // No retry: the body navigates and re-fetches, so a second run would load the page twice
+      const out = await withDebugger(tab.id, async (target) => {
+        try {
+          await cdp(target, 'Network.enable');
+          netWatch = { tabId: tab.id, ids: new Map() };
+          await chrome.tabs.update(tab.id, { url: cmd.url });
+          await waitReady(tab.id, 'interactive', cmd.timeout || 15000);
+          await new Promise(r => setTimeout(r, cmd.settle || 1500));
+          const want = cmd.include || 'json';
+          const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
+          const chosen = [...netWatch.ids.entries()]
+            .filter(([, m]) => (want === 'all' ? true : m.mime.includes('json')))
+            .filter(([, m]) => (filter ? filter.test(m.url) : true))
+            .slice(0, cmd.maxBodies || 6);
+          const bodies = [];
+          for (const [requestId, meta] of chosen) {
+            const r = await chrome.debugger.sendCommand(target, 'Network.getResponseBody', { requestId })
+              .catch(() => undefined);
+            if (!r || !r.body) continue;
+            const text = r.base64Encoded ? atob(r.body) : r.body;
+            if (text.length > (cmd.limit || 400000)) { bodies.push({ ...meta, skipped: text.length }); continue; }
+            let parsed;
+            try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+            bodies.push({ ...meta, json: parsed, text: parsed === undefined ? text.slice(0, cmd.textLimit || 4000) : undefined });
+          }
+          lastUsed.set(tab.id, Date.now());
+          return { tabId: tab.id, caught: netWatch.ids.size, kept: bodies.length, bodies };
+        } finally {
+          // the map is shared with the network listener and is dead once this load is read;
+          // the attachment stays, because the helper keeps it for the tab like every other tool
+          netWatch = null;
         }
-        lastUsed.set(tab.id, Date.now());
-        return { tabId: tab.id, caught: netWatch.ids.size, kept: bodies.length, bodies };
-      } finally {
-        netWatch = null;
-        await chrome.debugger.detach(target).catch(() => undefined);
-      }
+      }, { retry: false });
+      return out;
     }
     case 'collect': {
       // walk pages by clicking the "next" control until it disappears
