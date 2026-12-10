@@ -1166,6 +1166,9 @@ async function handle(cmd) {
         return { text: got && got.result ? got.result.value : null };
       };
       const before = await readClipboard();
+      // the app fires a copy event when its Copy runs; that is proof a copy happened even
+      // when the copied text equals what was already on the clipboard (same range twice)
+      await run(id, () => { window.__piCopied = false; document.addEventListener('copy', () => { window.__piCopied = true; }, { capture: true, once: true }); return true; }).catch(() => undefined);
       const clickByName = async (want) => {
         const items = await findItems();
         const pick = (Array.isArray(items) ? items : []).find((m) => new RegExp('^' + want + '\\b').test(m.name));
@@ -1207,8 +1210,11 @@ async function handle(cmd) {
       // if the clipboard is exactly what it was before the copy, nothing was copied, and
       // returning it would present the owner's earlier contents as this page's data
       if (before && !before.error && typeof before.text === 'string' && before.text === text) {
-        return { tabId: id, ok: false, app, copied: copy, why: 'the app did not copy anything: Copy may be disabled with no selection',
-                 clipboardUnchanged: true, chars: text.length };
+        const copied = await run(id, () => !!window.__piCopied).catch(() => false);
+        if (!copied) {
+          return { tabId: id, ok: false, app, copied: copy, why: 'the app did not copy anything: Copy may be disabled with no selection',
+                   clipboardUnchanged: true, chars: text.length };
+        }
       }
       return { tabId: id, ok: true, app, copied: copy, chars: text.length, text: text.slice(0, cmd.limit || 20000) };
     }
