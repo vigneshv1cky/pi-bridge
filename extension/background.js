@@ -549,6 +549,11 @@ async function setUpAttachment(target) {
   await cdp(target, 'Page.enable').catch(() => undefined);
   await cdp(target, 'Page.bringToFront').catch(() => undefined);
   await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+  // the rules outlive a detach as entries on the tab, and Fetch is what enforces them, so
+  // the domain is switched back on or pi_intercept reports rules that requests walk past
+  if (interceptRules.some((r) => r.tabId === target.tabId)) {
+    await cdp(target, 'Fetch.enable', { patterns: [{ urlPattern: '*' }] }).catch(() => undefined);
+  }
 }
 
 function cdp(target, method, params, ms = 8000) {
@@ -606,10 +611,20 @@ async function withDebugger(tabId, fn, opts = {}) {
   try {
     return await fn(target);
   } catch (e) {
-    const stale = /did not answer|not attached|no tab|not found/i.test(String(e && e.message));
+    // only the attachment's own failures are retried: "not found" used to match here too,
+    // which turned an error from the body into a second run of the body
+    const stale = /did not answer|not attached|no tab with id/i.test(String(e && e.message));
     // an expression that outlived its timeout is not a stale attachment: retrying it would
     // detach the very session that is about to report the timeout
-    if (!stale || opts.retry === false) throw e;
+    if (!stale || opts.retry === false) {
+      // no work is repeated, but the record of a dead attachment is cleared first: kept, it
+      // makes every later call skip the attach and fail the same way
+      if (stale) {
+        await chrome.debugger.detach(target).catch(() => undefined);
+        attachedTabs.delete(tabId);
+      }
+      throw e;
+    }
     // the record can outlive the attachment — a reload, a crash, a tab replaced under the
     // same id — so it is dropped and the work is tried once more on a fresh attachment
     await chrome.debugger.detach(target).catch(() => undefined);
@@ -623,10 +638,50 @@ async function withDebugger(tabId, fn, opts = {}) {
   }
 }
 
+// An attachment that has died leaves no trace until something is sent through it, and the
+// first thing sent is exactly what must not be repeated, so the record is proved live with
+// one read-only command before any work that cannot be retried.
+async function ensureAttached(tabId) {
+  const target = { tabId };
+  const stale = (e) => /did not answer|not attached|no tab with id/i.test(String(e && e.message));
+  // the frame tree: one round trip that reads the structure of the page and changes nothing
+  const probe = () => cdp(target, 'Page.getFrameTree', undefined, 4000);
+  if (attachedTabs.has(tabId)) {
+    try {
+      await probe();
+      return true;
+    } catch (e) {
+      // any other failure means the session is alive and this one command was refused, which
+      // is no reason to cycle an attachment another owner — the watcher, a recording — holds
+      if (!stale(e)) return true;
+    }
+    // the record outlived the attachment, so it is dropped before one fresh attach is made
+    await chrome.debugger.detach(target).catch(() => undefined);
+    attachedTabs.delete(tabId);
+  }
+  try { await chrome.debugger.attach(target, '1.3'); }
+  catch (e) { if (!/already attached/i.test(String(e && e.message))) return false; }
+  attachedTabs.add(tabId);
+  await setUpAttachment(target);
+  // the same proof on the new attachment: a tab that still cannot answer is not usable, and
+  // the caller then reports that rather than sending work into a session that is not there
+  try { await probe(); } catch { return false; }
+  return true;
+}
+
 // an attachment can die on its own — a reload, a crash, the owner opening devtools —
 // and the buffers it was filling are then fiction, so say so instead of pretending
 chrome.debugger.onDetach.addListener((source) => {
   if (source.tabId) { attachedTabs.delete(source.tabId); owners.delete(source.tabId); }
+  // a rule on a tab that is no longer attached is enforced by nothing, so the record goes
+  // with the attachment instead of arming a pattern that every request passes through
+  if (source.tabId) interceptRules = interceptRules.filter((r) => r.tabId !== source.tabId);
+  // an armed chooser lives on the session that armed it and could never be filled now, so
+  // its timer is stopped and the arm dropped rather than left to expire on its own
+  if (pendingChooser && source.tabId && pendingChooser.tabId === source.tabId) {
+    clearTimeout(pendingChooser.timer);
+    pendingChooser = null;
+  }
   // the mirror must go too, or a later read presents a dead watcher as a live one
   if (watched && source.tabId === watched.tabId) { watched = null; chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); }
   if (recording && source.tabId === recording.tabId) {
@@ -636,6 +691,8 @@ chrome.debugger.onDetach.addListener((source) => {
 });
 
 async function trustedClick(tabId, rect) {
+  // the press and release are the side effect itself, so a retry would click twice a control
+  // that has already acted on the first pair
   return withDebugger(tabId, async (target) => {
     const x = Math.round(rect.x + rect.width / 2);
     const y = Math.round(rect.y + rect.height / 2);
@@ -646,10 +703,12 @@ async function trustedClick(tabId, rect) {
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 });
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
     return { clicked: { x, y } };
-  });
+  }, { retry: false });
 }
 
 async function trustedKeys(tabId, text, submit) {
+  // inserted text and a submit key are not repeatable: a retry types the same characters into
+  // the page again, and on Enter submits a second time
   return withDebugger(tabId, async (target) => {
     if (text) await chrome.debugger.sendCommand(target, 'Input.insertText', { text });
     if (submit) {
@@ -658,7 +717,7 @@ async function trustedKeys(tabId, text, submit) {
       await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
     }
     return { trusted: true, typed: !!text, submitted: !!submit };
-  });
+  }, { retry: false });
 }
 
 async function handle(cmd) {
@@ -982,6 +1041,13 @@ async function handle(cmd) {
       if (world === 'main' && cmd.confirm !== true) {
         return { tabId: id, refused: 'eval', why: 'the main world runs with the page\'s own authority — cookies, fetch, storage', fix: 'call again with confirm: true, or use the isolated world' };
       }
+      // nothing may be sent twice, so a dead attachment cannot be discovered by the expression
+      // failing: the session is proved live with one side-effect-free command beforehand
+      if (!(await ensureAttached(id))) {
+        return { tabId: id, ok: false, why: 'the tab could not be attached' };
+      }
+      // the expression runs with the page's authority, so a second run would repeat its writes
+      // and its fetch calls against whatever the first run already changed
       const out = await withDebugger(id, async (target) => {
         let contextId;
         if (world === 'isolated') {
@@ -1008,10 +1074,10 @@ async function handle(cmd) {
         if (v.type === 'object' && value === undefined && v.description) value = v.description;
         if (typeof value === 'string' && value.length > (cmd.limit || 20000)) value = value.slice(0, cmd.limit || 20000);
         return { ok: true, world, type: v.type || typeof value, value };
-      }).catch((e) => {
+      }, { retry: false }).catch((e) => {
         const msg = String(e.message || e);
-        // a stale attachment is retried inside withDebugger, so what reaches here as no
-        // answer is an expression that outlived its own timeout
+        // nothing retries the expression now, so a message carrying the deadline wording is
+        // either the deadline itself or a session that died under it
         if (/did not answer Runtime\.evaluate|Detached while handling/i.test(msg)) {
           return { ok: false, world, timedOut: true,
                    why: 'the expression did not finish within ' + (cmd.timeoutMs || 5000) + ' ms, and was terminated' };
@@ -1908,6 +1974,8 @@ async function handle(cmd) {
         if (cmd.submit && cmd.confirm !== true) {
           return { tabId: id, refused: 'submit', why: 'this call would submit the form under the caret', fix: 'call again with confirm: true' };
         }
+        // one insertion is the whole side effect, so a retry would put the same text into the
+        // caret a second time
         const out = await withDebugger(id, async (target) => {
           await cdp(target, 'Input.insertText', { text: String(cmd.text || '') });
           if (cmd.submit) {
@@ -1920,7 +1988,7 @@ async function handle(cmd) {
             return { tag: el ? el.tagName.toLowerCase() : null, length: v ? String(v).length : 0 };
           }).catch(() => null);
           return { ok: true, trusted: true, inserted: String(cmd.text || '').length, focused: seen };
-        }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+        }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
         return { tabId: id, ...out };
       }
@@ -2049,13 +2117,15 @@ async function handle(cmd) {
       if (cmd.confirm !== true) {
         return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };
       }
+      // the files are handed to the input by name, and a second attempt is a second upload of
+      // the same file into a page that has already started the first
       const res = await withDebugger(id, async (target) => {
         const { root } = await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: 0 });
         const { nodeId } = await chrome.debugger.sendCommand(target, 'DOM.querySelector', { nodeId: root.nodeId, selector: cmd.selector });
         if (!nodeId) return { ok: false, why: 'no element for ' + cmd.selector };
         await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', { nodeId, files });
         return { ok: true, files: files.length };
-      }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, ...res };
     }
@@ -2375,7 +2445,9 @@ async function handle(cmd) {
       let windowClosed = false;
       if (agentWindow !== undefined) {
         const groupsLeft = (await chrome.tabGroups.query({ windowId: agentWindow }).catch(() => [])).length;
-        if (!groupsLeft) {
+        // a tab that refused to close still needs a window to sit in, so the window is kept
+        // whenever one is left behind
+        if (!groupsLeft && refused.length === 0) {
           await chrome.windows.remove(agentWindow).catch(() => undefined);
           agentWindow = undefined; windowClosed = true;
         }
