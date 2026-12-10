@@ -823,6 +823,7 @@ async function handle(cmd) {
       const button = cmd.button || 'left';
       const btnMask = { left: 1, right: 2, middle: 4 }[button] || 1;
       const action = cmd.action || 'click';
+      // the press and release are the click itself, so a retry would press the page twice
       const sent = await withDebugger(id, async (target) => {
         const fire = (type, x, y, extra) => cdp(target, 'Input.dispatchMouseEvent',
           { type, x: Math.round(x), y: Math.round(y), button: 'none', clickCount: 0, ...extra });
@@ -869,7 +870,7 @@ async function handle(cmd) {
         await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
         await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
         return { clicked: start };
-      }, { activate: action !== 'move' }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, { activate: action !== 'move', retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, action, ...sent };
     }
@@ -1008,7 +1009,8 @@ async function handle(cmd) {
           }
           // if the offset cannot be resolved, a click inside the frame still does something
           if (hit.backendNodeId) {
-            const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId)).catch(() => false);
+            // the element is clicked for real, so a retry would click it a second time
+            const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId), { retry: false }).catch(() => false);
             lastUsed.set(id, Date.now());
             return { tabId: id, ok: viaTree, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
           }
@@ -1402,6 +1404,7 @@ async function handle(cmd) {
       const id = cmd.tabId || (await lastUsedTab());
       const direction = cmd.direction === 'forward' ? 'forward' : 'back';
       const steps = Math.max(1, Math.min(10, cmd.steps || 1));
+      // navigating is a state change: a retry would move through history twice
       const out = await withDebugger(id, async (target) => {
         const h = await cdp(target, 'Page.getNavigationHistory');
         const entries = h.entries || [];
@@ -1411,7 +1414,7 @@ async function handle(cmd) {
         }
         await cdp(target, 'Page.navigateToHistoryEntry', { entryId: entries[index].id });
         return { ok: true, movedTo: entries[index].url, index, total: entries.length };
-      }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       const until = Date.now() + 8000;
       while (Date.now() < until) {
         const t = await chrome.tabs.get(id).catch(() => null);
@@ -2054,6 +2057,7 @@ async function handle(cmd) {
         const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: cmd.code || 0,
                        nativeVirtualKeyCode: cmd.code || 0, modifiers: mods };
         // a swallowed dispatch used to be reported as a trusted press
+        // the key events are the action itself, so a retry would type or submit twice
         const sent = await withDebugger(id, async (target) => {
           // the character belongs to the char event alone: sending it on keyDown as well
           // inserts every keystroke twice in a rich editor, which showed up as "HHeelllloo"
@@ -2061,7 +2065,7 @@ async function handle(cmd) {
             text: cmd.text ? undefined : undefined, unmodifiedText: undefined });
           if (cmd.text) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text, unmodifiedText: cmd.text });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
-        }).then(() => null).catch((e) => String(e.message || e));
+        }, { retry: false }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
         if (sent) return { tabId: id, ok: false, trusted: false, key, why: sent };
         return { tabId: id, trusted: true, key, modifiers: mods };
@@ -2260,7 +2264,8 @@ async function handle(cmd) {
           const withNode = (Array.isArray(found) ? found : []).filter((m) => m.backendNodeId && ACTIONABLE.test(m.role));
           if (withNode.length === 1) {
             const only = withNode[0];
-            await withDebugger(id, (target) => clickNode(target, only.backendNodeId)).catch(() => undefined);
+            // the element is clicked for real, so a retry would click it a second time
+            await withDebugger(id, (target) => clickNode(target, only.backendNodeId), { retry: false }).catch(() => undefined);
             lastUsed.set(id, Date.now());
             return { tabId: id, matched: 1, clicked: only.name, role: only.role, trusted: false,
                      note: 'clicked through the accessibility tree, in whichever frame holds it' };
