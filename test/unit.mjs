@@ -8,6 +8,9 @@ import { watchExtension } from '../stamp.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
+import net from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
 
 const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`); };
@@ -187,6 +190,60 @@ const slowStore = (initial) => {
   const none = deletionOutcome(['1', '2'], []);
   check('a deletion that failed, wholly or in part, is reported as a failure',
     total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
+}
+
+// ---- the shell helper ------------------------------------------------------------
+// pb runs against a stand-in door on a spare port, with a home folder of its own, so neither the
+// owner's token nor his bridge is involved. A shim in front of curl records the arguments curl
+// is given, which is what the process list shows. A port held open by this test makes any
+// fallback server pb starts forward to the stand-in, which is how a repeated call becomes visible.
+{
+  const seen = [];
+  const door = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const name = (JSON.parse(body || '{}').name) || '';
+      seen.push(name);
+      const delay = name === 'pi_tabs' ? 3500 : 20 + Math.floor(Math.random() * 60);
+      setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ content: [{ type: 'text', text: name }] })), delay);
+    });
+  });
+  await new Promise((r) => door.listen(0, '127.0.0.1', r));
+  const blocker = net.createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-home-'));
+  fs.mkdirSync(path.join(home, '.pi-bridge'));
+  fs.writeFileSync(path.join(home, '.pi-bridge', 'token'), 'pb-test-token', { mode: 0o600 });
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-shim-'));
+  const argvLog = path.join(shim, 'argv.log');
+  const realCurl = execFileSync('/bin/sh', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(shim, 'curl'), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${argvLog}'\nexec '${realCurl}' "$@"\n`, { mode: 0o755 });
+  const env = { ...process.env, HOME: home, PATH: shim + ':' + process.env.PATH,
+    PI_BRIDGE_HTTP_PORT: String(door.address().port), PI_BRIDGE_PORT: String(blocker.address().port), PI_BRIDGE_WATCH: '0' };
+  delete env.PI_BRIDGE_TOKEN;
+  const pb = (tool) => new Promise((resolve) => {
+    const child = spawn(new URL('../pb', import.meta.url).pathname, [tool], { env });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('close', () => resolve(out.trim()));
+  });
+  const tools = ['pi_a', 'pi_b', 'pi_c', 'pi_d', 'pi_e', 'pi_f'];
+  const replies = await Promise.all(tools.map(pb));
+  check('pb calls made side by side each print their own reply', replies.every((r, i) => r === tools[i]), JSON.stringify(replies));
+  const argv = fs.existsSync(argvLog) ? fs.readFileSync(argvLog, 'utf8') : '';
+  check('pb never puts the token on curl\'s command line', argv.length > 0 && !argv.includes('pb-test-token'),
+    argv.length ? 'the token was among curl\'s arguments' : 'curl was never called');
+  // a real tool name, so a fallback server would forward it rather than reject it as unknown
+  const before = seen.filter((n) => n === 'pi_tabs').length;
+  const slow = await pb('pi_tabs');
+  const sent = seen.filter((n) => n === 'pi_tabs').length - before;
+  check('a pb call slower than three seconds is sent once and answered', sent === 1 && slow === 'pi_tabs', JSON.stringify({ sent, slow }));
+  door.close();
+  blocker.close();
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(shim, { recursive: true, force: true });
 }
 
 // ---- the extension watcher -------------------------------------------------------

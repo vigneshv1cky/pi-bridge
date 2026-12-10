@@ -4,11 +4,16 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Seventeen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Eighteen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
 - A fresh clone can start the extension. The worker imports the build stamp statically, the stamp was gitignored and written only by a running server, and the README loaded the extension before starting one, so Chrome could not register the worker. `pnpm install` now writes the stamp through `stamp.mjs`, which the server also uses, and the README installs first.
+
+Command line
+- `pb` gives every call temporary files of its own. Calls made side by side shared `/tmp/pb.req` and `/tmp/pb.out`: six parallel calls in the new test all printed one call's reply.
+- `pb` passes the token to curl on stdin. It was a curl argument, visible in the process list, which the HTTP door's refusal of a token in the url exists to prevent.
+- `pb` waits for a slow call. It abandoned any call after three seconds and sent it again through the fallback, so a slow call acted twice; it now falls back only when nothing listens on the door, and honours `PI_BRIDGE_HTTP_PORT`.
 
 Retries
 - The retry journal keeps no refusals. It stored them, so a retry carrying the confirm a refusal had asked for got the refusal back for five minutes under the same key.
@@ -44,6 +49,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- Three unit assertions run `pb` against a stand-in door with a home folder of its own: replies side by side, the token off curl's command line, and one send for a slow call. All three failed against the code they replace, the last by sending the call twice. Thirty-three unit assertions now.
 - Three unit assertions cover closing one tab: a refusal kept and reported, no tab named, a tab already gone. The first two failed against the code they replace. Thirty unit assertions now.
 - A unit assertion runs the watcher in a temporary folder: a stamp write must not fire it and an edit must. It failed against the code it replaces. Twenty-seven unit assertions now.
 - A parity assertion fails unless every module the extension imports is tracked by git or written by the install step; it failed on the build stamp before the install step wrote it. Eleven parity assertions now.
