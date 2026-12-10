@@ -49,7 +49,10 @@ const wss = new WebSocketServer({
     if (origin && !/^chrome-extension:\/\//i.test(origin)) return done(false, 403, 'a page may not open this socket');
     const wanted = 'pi-bridge.' + TOKEN;
     const presented = (req.headers['sec-websocket-protocol'] || '').split(',').map((s) => s.trim());
-    done(presented.some((p) => safeEqual(p, wanted)), 401, 'bad token');
+    const ok = presented.some((p) => safeEqual(p, wanted));
+    // a rejected handshake and a silent extension look identical without this line
+    process.stderr.write(ok ? 'handshake accepted\n' : 'handshake rejected: token mismatch or missing\n');
+    done(ok, 401, 'bad token');
   },
   handleProtocols: () => 'pi-bridge.' + TOKEN,
 });

@@ -6,6 +6,7 @@ const GROUP_TITLE = 'Pi';
 const IDLE_MS = 120000;          // a tab unused this long may be reused
 let agentWindow;
 let socket;
+let connectGeneration = 0;        // bumped by every attempt; a handler from an older attempt is dead
 const navFrom = new Map();       // tabId -> the url it was at before the navigation started
 const lastUsed = new Map();      // tabId -> ms
 const OPENED_STORE = 'openedTabs';
@@ -2481,44 +2482,74 @@ async function loadToken() {
   return TOKEN;
 }
 
-function connect() {
+function connect(opts) {
+  // `{ replace: true }` is a token change, which needs a new handshake on a new socket; a
+  // stray argument from a callback is not one, hence the exact test rather than a truthiness one
+  const replace = !!(opts && opts.replace === true);
+  // single flight: an attempt already connecting or open is the one socket worth having,
+  // and a second caller must not build a rival for it
+  if (!replace && socket && socket.readyState <= 1) return;
   if (!TOKEN) {
     chrome.action?.setBadgeText?.({ text: '!' }).catch?.(() => undefined);
     setTimeout(() => loadToken().then((t) => { if (t) connect(); }), 2000);
     return;
   }
+  // every handler below closes over this attempt's number and this attempt's socket, never
+  // over the global, so a socket being replaced cannot unset or answer for its successor
+  const generation = ++connectGeneration;
+  const previous = socket;
+  socket = undefined;
+  if (previous) { try { previous.close(); } catch {} }
+  let ws;
   try {
-    socket = new WebSocket('ws://127.0.0.1:' + PORT, ['pi-bridge.' + TOKEN]);
+    ws = new WebSocket('ws://127.0.0.1:' + PORT, ['pi-bridge.' + TOKEN]);
   } catch { setTimeout(connect, 400); return; }
-  socket.onopen = () => {
+  socket = ws;
+  ws.onopen = () => {
+    if (generation !== connectGeneration) return;
     log('connected to Pi');
-    socket.send(JSON.stringify({ hello: 'pi-bridge', version: '0.1.0' }));
-    try { socket.send(JSON.stringify({ id: 0, command: { type: 'ping' } })); } catch {}
+    ws.send(JSON.stringify({ hello: 'pi-bridge', version: '0.1.0' }));
+    try { ws.send(JSON.stringify({ id: 0, command: { type: 'ping' } })); } catch {}
   };
-  socket.onmessage = async (ev) => {
+  ws.onmessage = async (ev) => {
+    if (generation !== connectGeneration) return;
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (!msg.id || !msg.command) return;
     let reply;
     try { reply = { id: msg.id, ok: true, result: await handle(msg.command) }; }
     catch (e) { reply = { id: msg.id, ok: false, error: String(e && e.message || e) }; }
-    socket.send(JSON.stringify(reply));
+    // the answer belongs to the socket the command arrived on, and only while that attempt
+    // is still the current one
+    if (generation !== connectGeneration) return;
+    try { ws.send(JSON.stringify(reply)); } catch {}
   };
-  socket.onclose = () => { socket = undefined; setTimeout(connect, 400); };
-  socket.onerror = () => { try { socket.close(); } catch {} };
+  ws.onclose = () => {
+    // a stale socket closing must neither unset the live one nor schedule its replacement
+    if (generation !== connectGeneration) return;
+    if (socket === ws) socket = undefined;
+    setTimeout(connect, 400);
+  };
+  // a stale attempt must not run its error path at all, even though this one only closes
+  // the socket it already holds
+  ws.onerror = () => {
+    if (generation !== connectGeneration) return;
+    try { ws.close(); } catch {}
+  };
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
   // both places are watched: session by default, local only when the owner opted in
   if ((area === 'local' || area === 'session') && changes.piToken) {
     TOKEN = changes.piToken.newValue || null;
-    if (TOKEN) { try { socket && socket.close(); } catch {} connect(); }
+    // a new token needs a new handshake: connect() closes the previous socket itself
+    if (TOKEN) connect({ replace: true });
   }
 });
 chrome.runtime.onStartup.addListener(() => loadToken().then(connect));
 chrome.runtime.onInstalled.addListener(() => loadToken().then(connect));
 loadToken().then(connect);
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });   // 30 s is Chrome's floor
-chrome.alarms.onAlarm.addListener(() => { if (!socket || socket.readyState > 1) connect(); });
+chrome.alarms.onAlarm.addListener(() => connect());   // the single-flight guard lives in connect()
 
 function markOpened(id) {
   if (!opened.has(id)) { opened.add(id); saveOpened(); }
