@@ -285,6 +285,33 @@ The list of tabs the bridge opened is mirrored to **durable** storage, not sessi
 
 The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and about 5 ms on a large one. Watching and recording cost nothing measurable on the request path.
 
+## Benchmark
+
+`npm run bench` drives a fixed local page through the HTTP door and writes a dated result file.
+Nine runs per row after two warm-ups, median reported, all samples kept:
+
+| Row | Median (ms) | Min | Max |
+|---|---:|---:|---:|
+| Read page text | 0.9 | 0.7 | 1.6 |
+| Evaluate one expression in the isolated world | 1.2 | 1.0 | 3.9 |
+| Click an ordinary link by selector | 14.1 | 12.9 | 15.7 |
+| Click a link by its visible label | 13.7 | 11.2 | 16.2 |
+| Type five characters into the focused field | 1.6 | 1.4 | 2.0 |
+| Screenshot the viewport (JPEG) | 30.9 | 25.7 | 1293.2 |
+| Look: screenshot plus element mapping | 49.8 | 48.7 | 68.0 |
+| Bulk read four local pages | 133.9 | 131.9 | 135.7 |
+| Navigate and wait for load | 40.4 | 37.5 | 42.7 |
+
+Measured 2026-12-10 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `9501550`
+and a loopback page served by the bench itself; the numbers include the browser round trip. The
+screenshot maximum is the two-captures-per-second limit, not variance: a burst pays the retry
+ladder on every third call.
+
+Three rows are pass or fail rather than milliseconds: a covered click is refused and names the
+cover; closing a tab outside the record is refused; and the bridge's own window is not focused
+before or after a run. The last is a property, not a score — nothing else in this space offers it,
+so there is nothing to compare it with.
+
 ## Testing
 
 ```

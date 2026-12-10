@@ -23,6 +23,7 @@
     "browser-mcp"
   ],
   "scripts": {
-    "test": "node test/unit.mjs && node test/parity.mjs && node test/guards.mjs"
+    "test": "node test/unit.mjs && node test/parity.mjs && node test/guards.mjs",
+    "bench": "node bench/bench.mjs"
   }
 }
