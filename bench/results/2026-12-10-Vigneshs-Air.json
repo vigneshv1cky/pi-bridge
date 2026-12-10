@@ -3,14 +3,14 @@
   "host": "Vigneshs-Air",
   "platform": "darwin arm64",
   "node": "v24.22.1",
-  "startedAt": "2026-12-10T16:00:51.805Z",
-  "finishedAt": "2026-12-10T16:00:59.195Z",
+  "startedAt": "2026-12-10T16:40:09.000Z",
+  "finishedAt": "2026-12-10T16:40:16.456Z",
   "protocol": {
     "warmups": 2,
     "samples": 9,
     "statistic": "median",
     "unit": "ms",
-    "page": "http://127.0.0.1:61039/"
+    "page": "http://127.0.0.1:62534/"
   },
   "bridge": {
     "build": "9501550",
@@ -26,17 +26,17 @@
       "samplesMs": [
         1.1,
         1.1,
-        1.1,
-        1.2,
         1,
-        0.9,
-        0.9,
-        0.9,
-        0.8
+        1,
+        1,
+        0.8,
+        0.8,
+        1.8,
+        0.9
       ],
       "medianMs": 1,
       "minMs": 0.8,
-      "maxMs": 1.2
+      "maxMs": 1.8
     },
     {
       "id": 2,
@@ -44,133 +44,133 @@
       "tool": "pi_eval",
       "samplesMs": [
         1.3,
-        1.6,
         1.5,
         1.4,
+        1.5,
+        1.5,
         1.4,
-        1.4,
-        4.4,
-        2,
-        1.6
+        2.4,
+        1.5,
+        1.3
       ],
       "medianMs": 1.5,
       "minMs": 1.3,
-      "maxMs": 4.4
+      "maxMs": 2.4
     },
     {
       "id": 3,
       "row": "Click an ordinary link by CSS selector",
       "tool": "pi_click",
       "samplesMs": [
+        14.9,
+        13.5,
+        15.3,
+        15.1,
         14.7,
-        14.4,
         14.3,
         13.6,
-        14.3,
-        12.9,
-        14.4,
-        14.8,
-        15.1
+        14.9,
+        14.1
       ],
-      "medianMs": 14.4,
-      "minMs": 12.9,
-      "maxMs": 15.1
+      "medianMs": 14.7,
+      "minMs": 13.5,
+      "maxMs": 15.3
     },
     {
       "id": 4,
       "row": "Click a link by its visible label",
       "tool": "pi_click",
       "samplesMs": [
-        15.2,
-        15,
-        13.7,
-        16.2,
-        13.8,
-        14.9,
-        14.1,
-        14.4,
-        15.6
+        13.2,
+        13.6,
+        12.5,
+        15.7,
+        12.1,
+        11.9,
+        13.2,
+        13.9,
+        11
       ],
-      "medianMs": 14.9,
-      "minMs": 13.7,
-      "maxMs": 16.2
+      "medianMs": 13.2,
+      "minMs": 11,
+      "maxMs": 15.7
     },
     {
       "id": 5,
       "row": "Type five characters into the focused field",
       "tool": "pi_type",
       "samplesMs": [
-        1.9,
-        1.9,
-        1.7,
-        1.6,
-        1.9,
-        2.3,
-        2,
+        2.9,
         1.5,
-        1.7
+        1.3,
+        1.4,
+        1.2,
+        2.1,
+        2,
+        2.7,
+        1.9
       ],
       "medianMs": 1.9,
-      "minMs": 1.5,
-      "maxMs": 2.3
+      "minMs": 1.2,
+      "maxMs": 2.9
     },
     {
       "id": 6,
       "row": "Screenshot the viewport (JPEG)",
       "tool": "pi_screenshot",
       "samplesMs": [
-        1267.2,
-        31.5,
-        27.7,
+        1267.6,
+        30.7,
+        27.4,
         1272.5,
-        31.5,
-        29.4,
-        1274.4,
-        30.5,
-        27.6
+        29.6,
+        29.3,
+        1273.4,
+        34.4,
+        30.7
       ],
-      "medianMs": 31.5,
-      "minMs": 27.6,
-      "maxMs": 1274.4,
-      "note": "Chrome allows two viewport captures per second. In a back-to-back burst, every call after the second within a second pays the tool's retry ladder (~1.2 s) before its debugger fallback, so one call in every three pays the stall and the two between it return on the fast path: this run's samples are 1267.2, 31.5, 27.7, 1272.5, 31.5, 29.4, 1274.4, 30.5, 27.6 ms. The median is the fast path; all samples are in the JSON."
+      "medianMs": 30.7,
+      "minMs": 27.4,
+      "maxMs": 1273.4,
+      "note": "Chrome allows two viewport captures per second. In a back-to-back burst, every call after the second within a second pays the tool's retry ladder (~1.2 s) before its debugger fallback, so one call in every three pays the stall and the two between it return on the fast path: this run's samples are 1267.6, 30.7, 27.4, 1272.5, 29.6, 29.3, 1273.4, 34.4, 30.7 ms. The median is the fast path; all samples are in the JSON."
     },
     {
       "id": 7,
       "row": "Look: screenshot plus element mapping",
       "tool": "pi_look",
       "samplesMs": [
-        49.2,
-        47.6,
-        51.5,
-        49.1,
-        49,
-        51.8,
-        49.2,
-        48.2,
-        50.7
+        51.7,
+        48.7,
+        49.6,
+        50.4,
+        47.3,
+        50.2,
+        71.2,
+        45.9,
+        50.8
       ],
-      "medianMs": 49.2,
-      "minMs": 47.6,
-      "maxMs": 51.8
+      "medianMs": 50.2,
+      "minMs": 45.9,
+      "maxMs": 71.2
     },
     {
       "id": 8,
       "row": "Bulk read four local pages",
       "tool": "pi_read_many",
       "samplesMs": [
-        133.6,
-        137.2,
-        138.8,
-        133.6,
+        136.8,
+        138.9,
         136.3,
-        136.8,
-        138.2,
-        136.8,
-        137.2
+        135.8,
+        135.8,
+        138.5,
+        135.6,
+        135,
+        137.6
       ],
-      "medianMs": 136.8,
-      "minMs": 133.6,
-      "maxMs": 138.8
+      "medianMs": 136.3,
+      "minMs": 135,
+      "maxMs": 138.9
     },
     {
       "id": 9,
@@ -178,18 +178,18 @@
       "tool": "pi_navigate",
       "samplesMs": [
         42.4,
-        41.9,
-        41.4,
+        41,
         41.5,
-        38.1,
-        41.9,
-        41.1,
-        40.1,
-        42.6
+        41.8,
+        41.5,
+        41.8,
+        42.2,
+        42.9,
+        41
       ],
-      "medianMs": 41.5,
-      "minMs": 38.1,
-      "maxMs": 42.6
+      "medianMs": 41.8,
+      "minMs": 41,
+      "maxMs": 42.9
     }
   ],
   "correctness": [
