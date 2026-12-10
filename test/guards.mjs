@@ -76,6 +76,15 @@ const base = `http://127.0.0.1:${PORT}/`;
 
 const status = await call('pi_status');
 const windowsBefore = ((await call('pi_inventory')).raw.windows || []).length;
+// the owner's focus is data too: three separate faults on 2026-12-09 moved his screen —
+// page-to-front, tab activation, and this suite running a handoff that raises — so the run
+// records which windows are focused before it starts and fails if that set changes
+const focusedNow = async () => {
+  const inv = await call('pi_inventory');
+  return ((inv.raw && inv.raw.windows) || []).filter((w) => w.focused).map((w) => w.id).sort();
+};
+const focusBefore = await focusedNow();
+
 // a watch left behind would make the watch assertions lie. The suite deliberately does
 // NOT close all at start: another session may be driving the same bridge, and closing its
 // tabs to give myself a clean window is how one agent ruins another's work
@@ -192,7 +201,9 @@ await call('pi_navigate', { url: base + 'login.html' });
 const handTabs = await call('pi_tabs');
 // the tab that is actually showing the sign-in, not whichever is first in the list
 const handId = ((handTabs.raw.tabs || []).find((t) => /login\.html/.test(t.url || '')) || {}).id;
-const pending = call('pi_handoff', { confirm: true, until: 'leave', tabId: handId, timeoutMs: 4000 });
+// raise:false — a real handoff raises Pi's window, and a test suite must never take the
+// owner's screen; the branch under test is the wait and its verdict, not the raising
+const pending = call('pi_handoff', { confirm: true, raise: false, until: 'leave', tabId: handId, timeoutMs: 4000 });
 await new Promise((res) => setTimeout(res, 700));
 await call('pi_close', { tabId: handId });
 r = await pending;
@@ -328,6 +339,12 @@ await call('pi_record_start', { label: 'dup' });
 const dup = await call('pi_record_start', { label: 'dup2' });
 check('starting a recording twice reports the refusal', dup.isError, dup.text);
 await call('pi_record_stop', {});
+
+// nothing in the run may have taken focus
+const focusAfter = await focusedNow();
+check('no window changed focus during the run',
+  JSON.stringify(focusAfter) === JSON.stringify(focusBefore),
+  JSON.stringify({ before: focusBefore, after: focusAfter }));
 
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');

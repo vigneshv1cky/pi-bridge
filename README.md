@@ -136,9 +136,17 @@ Actions with consequences are refused unless the call carries `confirm: true`:
 
 Pi owns a single window, created unfocused, and every tab it opens lives in it. Nothing in the ordinary paths activates that window: clicks, typing, navigation, screenshots, recording and tree queries all run without taking focus or reordering your windows.
 
-**Two calls used to break that and no longer do.** `Page.bringToFront` was sent on every attachment and could raise Pi's window over your work — removed on 2026-12-09 after it moved the owner's screen mid-task. Tabs are still activated inside Pi's window, which Chrome's own documentation says does not focus a window; presses land because focus is emulated for the page.
+**Three calls used to break that, and all three are gone** (2026-12-09, each after it moved the owner's screen mid-task):
 
-**`pi_handoff` is the single exception, deliberately.** It raises Pi's window so a sign-in needing a password, a code or a captcha can be completed, requires `confirm: true`, and lowers the window afterwards.
+| Removed | What it did |
+|---|---|
+| `Page.bringToFront` | raised the page's window on every attachment |
+| `chrome.tabs.update({ active: true })` | on macOS, activating a tab raises Chrome over whatever had focus |
+| the handoff's focus calls | `pi_handoff` raised Pi's window by design, and the guard suite ran a real one on every pass |
+
+`pi_handoff` now only **waits** — for the page to stop being a sign-in, for text, or for a selector — and takes nothing: no window raise, no confirmation, because there is nothing to confirm. The owner brings Pi's window forward himself when he chooses to sign in.
+
+The guard suite asserts the invariant: it records which windows are focused before the run and fails if that set changes. It caught a probe of mine within a minute of being written.
 
 ## Coordination: one session per bridge
 

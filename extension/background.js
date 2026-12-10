@@ -595,15 +595,9 @@ async function withDebugger(tabId, fn, opts = {}) {
   // a move is delivered; the tab is brought to the front of Pi's window and the page is
   // told it has focus, which is the documented way to reach a background tab.
   // A move alone needs none of it, so it does not pay for it.
-  if (opts.activate !== false) {
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab && !tab.active) {
-      await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
-      // the flag flips before the tab is actually in front, so a poll on it returns at once;
-      // a fixed settle is what a menu opened in the tab needs before it reaches the tree
-      await new Promise((r) => setTimeout(r, 140));
-    }
-  }
+  // tabs are never activated: on macOS that raises Chrome over whatever the owner is doing
+  // (it did, twice on 2026-12-09, once mid-sentence in his terminal). Focus emulation below
+  // is what makes presses land in a window that is deliberately not front.
   if (!attachedTabs.has(tabId)) {
     try { await chrome.debugger.attach(target, '1.3'); }
     catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
@@ -1398,12 +1392,12 @@ async function handle(cmd) {
       // A sign-in needs a person at a keyboard, and Pi's window is deliberately never in
       // front. This raises it for as long as the sign-in takes, then puts it back.
       const id = cmd.tabId || (await lastUsedTab());
-      if (cmd.confirm !== true) {
-        return { tabId: id, refused: 'focus', why: 'this raises Pi\'s window and takes the screen', fix: 'call again with confirm: true' };
-      }
+      // no confirmation is needed for waiting: nothing is taken from the owner now
+      void cmd.confirm;
       const win = (await chrome.tabs.get(id)).windowId;
-      await chrome.windows.update(win, { focused: true }).catch(() => undefined);
-      await chrome.tabs.update(id, { active: true }).catch(() => undefined);
+      // nothing here raises or focuses a window any more: on macOS that moved the owner's
+      // screen three times on 2026-12-09. A handoff waits; the owner brings the window
+      // forward himself when he chooses to sign in.
       const until = Date.now() + Math.min(cmd.timeoutMs || 120000, 600000);
       let done = false;
       let state = null;
@@ -1421,7 +1415,6 @@ async function handle(cmd) {
         if (gone) { done = true; break; }
         await new Promise((r) => setTimeout(r, 400));
       }
-      await chrome.windows.update(win, { focused: false }).catch(() => undefined);
       return { tabId: id, done, url: state && state.url, title: state && state.title,
                note: done ? (startedInSignIn === false ? 'the page was not in a sign-in to begin with' : 'the page left its sign-in state')
                  : state && state.url ? 'the deadline passed while still in sign-in'

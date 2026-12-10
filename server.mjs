@@ -276,6 +276,7 @@ const TOOLS = [
       untilText: { type: 'string', description: 'finish when the page shows this text' },
       untilSelector: { type: 'string', description: 'finish when this selector exists' },
       timeoutMs: { type: 'number', description: 'how long to wait, 120000 by default, capped at ten minutes' },
+      raise: { type: 'boolean', description: 'raise the window, on by default; false waits without taking the screen' },
       tabId: { type: 'number' },
       confirm: { type: 'boolean', description: 'required: this raises the window and takes the screen' } }, required: ['confirm'] } },
   { name: 'pi_history', description: 'Step back or forward through the tab\'s own history. Unlike a navigation this keeps the page state a filled form holds, because nothing is reloaded.',
