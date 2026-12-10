@@ -2738,7 +2738,17 @@ async function handle(cmd) {
       return { closed: cmd.tabId };
     }
     case 'closeAll': {
-      const ids = [...opened];
+      // a worker restart loses the in-memory record, orphaning every tab it had opened,
+      // so also sweep whatever else lives in Pi's own window. The keeper and the owner's
+      // tabs are outside that window and are untouched.
+      const tracked = [...opened];
+      if (agentWindow !== undefined) {
+        const live = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
+        for (const t of live) {
+          if (t.id && !opened.has(t.id) && t.id !== keeperTabId) tracked.push(t.id);
+        }
+      }
+      const ids = [...new Set(tracked)];
       // a group that dies with its window can be saved by Chrome into the bookmarks bar
       const grouped = ids.filter(Boolean);
       if (grouped.length) { await chrome.tabs.ungroup(grouped).catch(() => undefined); await new Promise((r) => setTimeout(r, 150)); }
