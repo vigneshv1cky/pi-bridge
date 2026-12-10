@@ -49,6 +49,10 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 <a href="/thanks.html" class="tiny">x</a>
 <p><a id="to-thanks" href="/thanks.html" style="display:inline-block;padding:8px 12px">go to thanks</a></p>
 <img src="/file.csv" width="10" height="10">
+<div style="position:relative;margin:12px 0">
+  <button id="covered" style="padding:10px 16px">covered button</button>
+  <div id="banner" style="position:absolute;left:0;top:0;width:220px;height:44px;background:rgba(0,0,0,.6);color:#fff;font-size:11px">accept cookies</div>
+</div>
 <div id="target">click me</div>
 <button onclick="fetch('/api/orders').then(r=>r.json()).then(d=>{document.title='got '+(d.ok?'ok':'no')}).catch(()=>{document.title='fetch failed'})">Load orders</button>
 <iframe src="/frame.html" width="320" height="120"></iframe>
@@ -284,6 +288,15 @@ await call('pi_navigate', { url: base + '?nomenu=1' });
 await new Promise((res) => setTimeout(res, 400));
 r = await call('pi_read_selection', { app: 'sheets' });
 check('a page with no menu refuses instead of returning a stale clipboard', r.isError && !r.raw.ok, r.text);
+
+// 10k: a click that would land on an overlay says so instead of clicking it
+await call('pi_navigate', { url: base + '?covered=1' });
+await new Promise((res) => setTimeout(res, 400));
+r = await call('pi_click', { selector: '#covered' });
+check('a covered control is refused as intercepted',
+  r.isError && r.raw.refused === 'intercepted' && /accept cookies/.test(r.raw.landedOn || ''), r.text);
+r = await call('pi_click', { selector: 'a[href="/thanks.html"]', tabId: (await call('pi_tabs')).raw.tabs.slice(-1)[0].id });
+check('an uncovered control still clicks', !(r.raw && r.raw.refused === 'intercepted'), r.text);
 
 // 10j: the picture agrees with the page, which is the only thing that makes a click from it land
 await call('pi_navigate', { url: base + '?look=1' });

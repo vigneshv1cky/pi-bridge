@@ -741,6 +741,48 @@ async function trustedClick(tabId, rect) {
   }, { retry: false });
 }
 
+// A click is dispatched at a point, not at an element, so the page decides who receives it:
+// an overlay, a sticky header or a dialog covering that point takes the press while the
+// caller is told the control was clicked. The point is asked what it holds before the press
+// is sent, and the click is refused when the answer is neither the intended element nor one
+// of its own descendants. A point with nothing at it is not intercepted: it is off the
+// viewport, where elementFromPoint answers nothing at all.
+function intercepted(tabId, seen) {
+  return { tabId, ok: false, refused: 'intercepted', what: seen.what, landedOn: seen.landedOn,
+           why: 'another element is in front at that point, so the click would land on it',
+           fix: 'scroll it into view, close the overlay, or click the overlay deliberately' };
+}
+
+// asked from the page, for an element a selector finds again
+async function topAtPoint(tabId, selector, point) {
+  return run(tabId, (spec) => {
+    const shown = (n) => {
+      const text = (n.innerText || n.value || (n.getAttribute && n.getAttribute('aria-label')) || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 40);
+      return n.tagName.toLowerCase() + (text ? ' ' + text : '');
+    };
+    const el = document.querySelector(spec.selector);
+    if (!el) return null;
+    const top = document.elementFromPoint(spec.x, spec.y);
+    return { ok: !top || top === el || el.contains(top), what: shown(el), landedOn: top ? shown(top) : '' };
+  }, [{ selector, x: point.x, y: point.y }]).catch(() => null);
+}
+
+// the same question through the debugger, for a node with no selector that finds it again
+async function nodeAtPoint(target, backendNodeId, point) {
+  const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
+  try {
+    const got = await cdp(target, 'Runtime.callFunctionOn', {
+      objectId: object.objectId, returnByValue: true,
+      arguments: [{ value: { x: point.x, y: point.y } }],
+      functionDeclaration: 'function(p){ const shown=(n)=>{ const t=(n.innerText||n.value||(n.getAttribute&&n.getAttribute("aria-label"))||"").replace(/\\s+/g," ").trim().slice(0,40); return n.tagName.toLowerCase()+(t?" "+t:""); }; const top=document.elementFromPoint(p.x,p.y); return { ok: !top || top===this || this.contains(top), what: shown(this), landedOn: top ? shown(top) : "" }; }',
+    });
+    return (got && got.result && got.result.value) || null;
+  } finally {
+    await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+  }
+}
+
 async function trustedKeys(tabId, text, submit) {
   // inserted text and a submit key are not repeatable: a retry types the same characters into
   // the page again, and on Enter submits a second time
@@ -1063,6 +1105,16 @@ async function handle(cmd) {
               || (el.tagName === 'BUTTON' && /^submit$/i.test(el.getAttribute('type') || 'submit') && !!el.form);
           }, [{ x: hit.box.x + hit.box.width / 2, y: hit.box.y + hit.box.height / 2 }]).catch(() => false);
           if (under) return { tabId: id, refused: 'submit', what: hit.name, why: 'this control submits a form', fix: 'call again with confirm: true' };
+        }
+        // the click goes to the centre of the box, so the page is asked what holds that point:
+        // a control under an overlay must not be reported as clicked. A click inside a frame
+        // returned above, where the point belongs to the frame and the top document at that
+        // point holds the iframe element rather than this control.
+        if (hit.backendNodeId) {
+          const seen = await withDebugger(id, (target) => nodeAtPoint(target, hit.backendNodeId,
+            { x: Math.round(hit.box.x + hit.box.width / 2), y: Math.round(hit.box.y + hit.box.height / 2) }))
+            .catch(() => null);
+          if (seen && seen.ok === false) return intercepted(id, seen);
         }
         const done = await trustedClick(id, hit.box).catch((e) => ({ why: String(e.message || e) }));
         return { tabId: id, ok: !done.why, action, what: { role: hit.role, name: hit.name }, ...done };
@@ -2342,10 +2394,21 @@ async function handle(cmd) {
           target.scrollIntoView({ block: 'center', inline: 'center' });
           const r = target.getBoundingClientRect();
           const box = r.width && r.height ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+          // the press lands at the centre of this box, so the page is asked what holds that
+          // point while the element that produced the box is still in hand: a label match
+          // re-found by its text would test a node the click is not aimed at
+          const named = (n) => {
+            const text = (n.innerText || n.value || (n.getAttribute && n.getAttribute('aria-label')) || '')
+              .replace(/\s+/g, ' ').trim().slice(0, 40);
+            return n.tagName.toLowerCase() + (text ? ' ' + text : '');
+          };
+          const top = box ? document.elementFromPoint(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)) : null;
+          const covered = top && !(top === target || target.contains(top))
+            ? { what: named(target), landedOn: named(top) } : null;
           const tag = target.tagName;
           const submits = (tag === 'INPUT' && /^(submit|image)$/i.test(target.type || ''))
             || (tag === 'BUTTON' && /^submit$/i.test(target.getAttribute('type') || 'submit') && !!target.form);
-          return { matched: 1, box, submits, inForm: !!target.form,
+          return { matched: 1, box, covered, submits, inForm: !!target.form,
             label: (el.innerText || el.value || '').replace(/\s+/g,' ').trim().slice(0, 48) };
         }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
@@ -2406,6 +2469,7 @@ async function handle(cmd) {
         if (hit.box) {
           // same trusted path as selector clicks: a label match on a framework control
           // reported success while doing nothing under element.click()
+          if (hit.covered) return intercepted(id, hit.covered);
           const done = await trustedClick(id, hit.box).catch((e) => ({ why: String(e.message || e) }));
           return { tabId: id, matched: 1, clicked: hit.label, trusted: true, ...done };
         }
@@ -2462,6 +2526,11 @@ async function handle(cmd) {
         return { tabId: id, refused: 'submit', what: cmd.selector, why: 'this control submits a form', fix: 'call again with confirm: true' };
       }
       if (found.box) {
+        // the selector path knows its element by selector, so the point is asked in the page
+        // before the press: the click is refused when what sits there is not this element
+        const top = await topAtPoint(id, cmd.selector,
+          { x: Math.round(found.box.x + found.box.width / 2), y: Math.round(found.box.y + found.box.height / 2) });
+        if (top && top.ok === false) return intercepted(id, top);
         const hit = await trustedClick(id, found.box).catch((e) => ({ why: String(e.message || e) }));
         return { tabId: id, matched: 1, trusted: true, ...hit };
       }
