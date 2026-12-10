@@ -193,6 +193,10 @@ check('file:// navigation: refused', r.isError && r.raw.refused === 'navigate', 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
 // this assertion fail about one run in two, so the test now waits for the url it clicked to
+// a fresh tab: a reused one already carries entries from earlier runs, so "back reaches the
+// previous entry" was really "back reaches whatever the tab visited last time"
+await call('pi_close_all');
+await new Promise((res) => setTimeout(res, 400));
 const hTab = (await call('pi_navigate', { url: base + '?h1=1' })).raw.tabId;
 await new Promise((res) => setTimeout(res, 300));
 // the tab the click is sent to and the tab history is read from must be the same one,
@@ -211,9 +215,13 @@ const clicksToThanks = async () => {
 const arrivedOnThanks = await clicksToThanks();
 check('the link click navigates before history is asked', arrivedOnThanks, 'the tab did not reach thanks.html after two clicks');
 r = await call('pi_history', { direction: 'back' });
-check('history: back reaches the previous entry', r.raw.ok === true && r.raw.index === 0, r.text);
+// the tab is born on about:blank, so the entries are blank, the page, then thanks: the
+// assertion is about the pages history moves between, not about an index that a seed entry
+// shifts by one
+check('history: back reaches the previous entry',
+  r.raw.ok === true && /\?h1=1$/.test(r.raw.url || ''), r.text);
 r = await call('pi_history', { direction: 'forward' });
-check('history: forward returns', r.raw.ok === true && r.raw.index === 1, r.text);
+check('history: forward returns', r.raw.ok === true && /thanks\.html$/.test(r.raw.url || ''), r.text);
 // a handoff waits and takes nothing, so it needs no confirmation; what must hold is that
 // it answers rather than demanding a yes, and that the focus assertion below still passes
 r = await call('pi_handoff', { until: 'selector', untilSelector: '#nothing-here', timeoutMs: 500 });
