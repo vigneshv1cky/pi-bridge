@@ -1102,20 +1102,42 @@ async function handle(cmd) {
 
       // Sheets: put the range in the name box so the selection is explicit
       if (app === 'sheets' && cmd.range) {
-        const boxed = await run(id, (spec) => {
+        const range = String(cmd.range).trim();
+        // only a plain A1 or A1:C20 reference: anything else typed into the name box can
+        // become a named range, which writes into the owner's sheet
+        if (!/^[A-Za-z]{1,3}[0-9]+(:[A-Za-z]{1,3}[0-9]+)?$/.test(range)) {
+          return { tabId: id, ok: false, app, refused: 'range', why: 'a range looks like A1 or A1:C20' };
+        }
+        const readBox = () => run(id, () => {
+          const b = document.querySelector('#t-name-box') || document.querySelector('.name-box');
+          if (!b) return null;
+          return b.value !== undefined ? String(b.value) : String(b.textContent || '');
+        }).catch(() => null);
+        const boxed = await run(id, () => {
           const box = document.querySelector('#t-name-box') || document.querySelector('.name-box');
           if (!box) return false;
           box.focus();
-          const r = document.createRange();
-          r.selectNodeContents(box);
-          const sel = window.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(r);
+          // the name box is an <input>: a DOM range selects nothing in it, so typed text was
+          // appended to the previous contents and Enter created a named range (2026-12-09)
+          if (typeof box.select === 'function') box.select();
+          else if (typeof box.setSelectionRange === 'function') box.setSelectionRange(0, (box.value || '').length);
           return true;
-        }, [cmd]).catch(() => false);
-        if (boxed) {
-          await trustedKeys(id, String(cmd.range), true).catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 400));
+        }).catch(() => false);
+        if (!boxed) return { tabId: id, ok: false, app, why: 'the name box could not be focused' };
+        // one insertion replaces the selection; typing key by key would race with the selection
+        await withDebugger(id, (target) => cdp(target, 'Input.insertText', { text: range })).catch(() => undefined);
+        const typed = String((await readBox()) || '').trim();
+        if (typed !== range) {
+          return { tabId: id, ok: false, app, refused: 'range',
+                   why: 'the name box holds something else after typing, so Enter would create a named range',
+                   nameBox: typed.slice(0, 40) };
+        }
+        await trustedKeys(id, '', true).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 400));
+        const selected = String((await readBox()) || '').trim();
+        if (selected !== range && !selected.startsWith(range)) {
+          return { tabId: id, ok: false, app, refused: 'range',
+                   why: 'the name box did not take the range', nameBox: selected.slice(0, 40) };
         }
       }
       if (app === 'docs' && cmd.selectAll !== false) {
@@ -2377,6 +2399,121 @@ async function handle(cmd) {
       }
       const hit = await run(id, (sel) => { document.querySelector(sel).click(); return { matched: 1 }; }, [cmd.selector]);
       return { tabId: id, matched: 1, trusted: false, ...hit };
+    }
+    case 'look': {
+      // a page painted rather than marked up has no selector worth reading, so the model is
+      // given the picture and the mapping that turns a point on that picture into a click
+      const id = cmd.tabId || (await lastUsedTab());
+      const fullPage = cmd.fullPage === true;
+      const scale = Number(cmd.scale) > 0 ? Number(cmd.scale) : 1;
+      const mark = 'data-pi-look';
+      try {
+        // the mapping is read before a single overlay exists: a box laid over the page can
+        // widen it, and the numbers have to describe the page, not the drawing on it
+        const page = await run(id, (spec) => {
+          // a box left by a run that was cut short is removed first, or it is measured as page
+          document.querySelectorAll('[' + spec.mark + ']').forEach((n) => n.remove());
+          const map = { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio || 1,
+                        scrollX: window.scrollX, scrollY: window.scrollY, elements: [] };
+          const shown = (el) => {
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return null;
+            const r = el.getBoundingClientRect();
+            // a link with no box is still a link, but 2 px is not something a click can aim at
+            if (!(r.width > 2 && r.height > 2)) return null;
+            return r;
+          };
+          const nameOf = (el) => String(el.getAttribute('aria-label') || el.innerText || el.value
+            || el.getAttribute('title') || el.getAttribute('placeholder') || '')
+            .replace(/\s+/g, ' ').trim().slice(0, 60);
+          const draw = (style) => {
+            const d = document.createElement('div');
+            d.setAttribute(spec.mark, '1');
+            Object.assign(d.style, { position: 'fixed', zIndex: '2147483647', pointerEvents: 'none', margin: '0' }, style);
+            document.documentElement.appendChild(d);
+            return d;
+          };
+          if (spec.annotate) {
+            const sel = 'a, button, input:not([type=hidden]), select, textarea, [role=button], [contenteditable=true]';
+            for (const el of document.querySelectorAll(sel)) {
+              // 60 is where the numbers stop being readable on the picture at all
+              if (map.elements.length >= 60) break;
+              const r = shown(el);
+              if (!r) continue;
+              const n = map.elements.length + 1;
+              const d = draw({ left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px',
+                border: '2px solid #e2582c', borderRadius: '6px', boxSizing: 'border-box' });
+              const num = document.createElement('span');
+              num.textContent = String(n);
+              // the number sits just above its own box: content flows down from a box's top
+              // edge, so that is the one side where a neighbour is least likely to be covered
+              Object.assign(num.style, { position: 'absolute', left: '-2px', top: '-16px', background: '#e2582c',
+                color: '#fff', font: '600 11px/16px -apple-system, sans-serif', padding: '0 4px', borderRadius: '3px',
+                whiteSpace: 'nowrap' });
+              d.appendChild(num);
+              map.elements.push({ n, tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '', name: nameOf(el),
+                box: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } });
+            }
+          }
+          if (spec.grid) {
+            // every line is labelled with its own coordinate, in the same CSS pixels as a box
+            for (let x = 0; x <= map.w; x += 100) {
+              draw({ left: x + 'px', top: '0px', width: '1px', height: map.h + 'px', background: 'rgba(226,88,44,.4)' });
+              const t = draw({ left: (x + 2) + 'px', top: '0px', background: 'rgba(255,255,255,.9)', color: '#c8461c',
+                font: '600 10px/12px -apple-system, sans-serif', padding: '0 2px', borderRadius: '2px' });
+              t.textContent = String(x);
+            }
+            for (let y = 0; y <= map.h; y += 100) {
+              draw({ left: '0px', top: y + 'px', width: map.w + 'px', height: '1px', background: 'rgba(226,88,44,.4)' });
+              const t = draw({ left: '0px', top: (y + 1) + 'px', background: 'rgba(255,255,255,.9)', color: '#c8461c',
+                font: '600 10px/12px -apple-system, sans-serif', padding: '0 2px', borderRadius: '2px' });
+              t.textContent = String(y);
+            }
+          }
+          return map;
+        }, [{ annotate: cmd.annotate === true, grid: cmd.grid === true, mark }]);
+        if (!page || !page.w) return { tabId: id, ok: false, why: 'the page could not be measured, so no coordinates are given' };
+        const data = await withDebugger(id, async (target) => {
+          if (!fullPage) {
+            // at the default scale the viewport is captured with no clip, so the image keeps
+            // the device's own pixel ratio; a clip would resample it to CSS pixels instead
+            if (scale === 1) {
+              const shot = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 72 });
+              return shot.data;
+            }
+            // a clip inside the viewport needs no captureBeyondViewport: that flag resizes the
+            // page for the capture, and a fixed overlay would then be laid out somewhere else
+            const shot = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 72,
+              clip: { x: page.scrollX, y: page.scrollY, width: page.w, height: page.h, scale } });
+            return shot.data;
+          }
+          const m = await cdp(target, 'Page.getLayoutMetrics');
+          const size = m.cssContentSize || m.contentSize;
+          const height = Math.min(Math.ceil(size.height), cmd.maxHeight || 12000);
+          const shot = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 72, captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width: Math.ceil(size.width), height, scale } });
+          return shot.data;
+        });
+        const elements = Array.isArray(page.elements) ? page.elements : [];
+        lastUsed.set(id, Date.now());
+        const note = 'boxes are CSS pixels of the viewport at scrollX/scrollY: click with these coordinates, not pixel '
+          + 'coordinates measured on the image when scale is not 1'
+          + (fullPage ? '; a full-page image begins at the document origin, so add the scroll to each box' : '');
+        return { content: [
+          { type: 'text', text: JSON.stringify({ viewport: { w: page.w, h: page.h }, dpr: page.dpr,
+            scrollX: page.scrollX, scrollY: page.scrollY, count: elements.length, elements, fullPage, note }) },
+          { type: 'image', data: data, mimeType: 'image/jpeg' },
+        ], raw: true, tabId: id };
+      } finally {
+        // a box left on the page would sit on every later capture of it, and would be seen by
+        // whoever looks at the tab, so removal happens on every path including a failure
+        await run(id, (mk) => {
+          const left = document.querySelectorAll('[' + mk + ']');
+          const n = left.length;
+          left.forEach((x) => x.remove());
+          return n;
+        }, [mark]).catch(() => 0);
+      }
     }
     case 'screenshot': {
       const id = cmd.tabId || (await lastUsedTab());

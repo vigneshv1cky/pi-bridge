@@ -912,14 +912,12 @@ if (process.env.PI_BRIDGE_WATCH !== '0') {
             timer = setTimeout(async () => {
               if (waiting.size) return;                 // never interrupt a command
               if (!extension || extension.readyState !== 1) return;
-              process.stderr.write('extension changed: blanking its tabs, then reloading\n');
-              // blank first: a page holding a beforeunload makes Chrome ask "leave site?"
-              // over whatever the owner is doing, and a reload is not his decision to answer
-              await send({ type: 'blank' }).catch(() => undefined);
-              // reset, not closeAll: a kept window would be orphaned by the restart and the
-              // next worker, unable to adopt, would open another one every reload
-              await send({ type: 'reset' }).catch(() => undefined);
-              await send({ type: 'reload' }).catch(() => undefined);
+              // NOT reloading automatically. chrome.runtime.reload() clears the alarms that
+              // would wake the new worker and nothing else starts it, so the bridge died and
+              // stayed dead until the owner clicked reload in chrome://extensions — and the
+              // blanking and reset that came first closed his tabs and raised a "leave site?"
+              // prompt while it did. Say what changed and let him choose the moment.
+              process.stderr.write('extension changed: reload Pi Bridge from chrome://extensions to activate it\n');
             }, 400);
           });
         } catch (e) {
