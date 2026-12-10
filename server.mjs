@@ -213,7 +213,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { windowId: { type: 'number' },
       expectUrls: { type: 'array', items: { type: 'string' }, description: 'every url the window should hold, in any order' },
       confirm: { type: 'boolean' } }, required: ['windowId', 'expectUrls', 'confirm'] } },
-  { name: 'pi_close_stray', description: 'Close windows left behind by an earlier session, but only where every tab in the window sits in a Pi group — proof that the bridge opened it, which survives a reload. A window holding anything of the owner\'s is left alone. Requires confirm.',
+  { name: 'pi_close_stray', description: 'Close windows left behind by an earlier session, but only where every tab in the window is both in Pi\'s tab record and in a Pi group. Both proofs are required, because either alone can be true of a window the owner is using, and a window holding anything of his is left alone. Requires confirm.',
     inputSchema: { type: 'object', properties: {
       confirm: { type: 'boolean', description: 'required: this closes windows' } }, required: ['confirm'] } },
   { name: 'pi_reset', description: 'Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups.',
