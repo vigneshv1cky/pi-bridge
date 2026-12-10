@@ -1715,7 +1715,7 @@ async function handle(cmd) {
         owners: [...owners.entries()].map(([t, set]) => t + ':' + [...set].join('+')) };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
-      return { version: chrome.runtime.getManifest().version, build: BUILD.commit, buildDirty: !!BUILD.dirty, window: agentWindow,
+      return { version: chrome.runtime.getManifest().version, build: BUILD.build || BUILD.commit || 'unknown', window: agentWindow,
                piWindows: piWindows.length, windows: all.length,
                tabs: [...opened].length, idleReuseMs: IDLE_MS, port: PORT, ...guards };
     }

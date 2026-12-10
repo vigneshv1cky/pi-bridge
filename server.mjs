@@ -514,15 +514,16 @@ try { fs.mkdirSync(path.join(os.homedir(), '.pi-bridge', 'uploads'), { recursive
 // reports it back, and the status call compares the two (2026-12-09).
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 function stamp() {
+  // a hash of the extension's FILES, not of a commit: committing a change that is already on
+  // disk used to flip the comparison to stale even though the worker had loaded exactly that
+  // code. Content is what a worker loads, so content is what is stamped.
   try {
-    // the extension's own tree, not the whole commit: a change to tests or docs does not make
-    // the loaded worker stale, and only the extension's files decide that
-    const commit = execSync('git rev-parse --short HEAD:extension', { cwd: ROOT, encoding: 'utf8' }).trim();
-    const dirty = execSync('git status --porcelain -- extension', { cwd: ROOT, encoding: 'utf8' })
-      .split('\n').map((l) => l.trim()).filter(Boolean)
-      .some((l) => !l.endsWith('extension/lib/build.json'));
-    return { commit, dirty, at: new Date().toISOString() };
-  } catch { return { commit: 'unknown', dirty: false, at: new Date().toISOString() }; }
+    const files = execSync("find extension -type f ! -path 'extension/lib/build.json' | sort", { cwd: ROOT, encoding: 'utf8' })
+      .split('\n').map((l) => l.trim()).filter(Boolean);
+    const hash = crypto.createHash('sha1');
+    for (const f of files) hash.update(f).update(fs.readFileSync(path.join(ROOT, f)));
+    return { build: hash.digest('hex').slice(0, 7), files: files.length, at: new Date().toISOString() };
+  } catch { return { build: 'unknown', files: 0, at: new Date().toISOString() }; }
 }
 let BUILD = stamp();
 // written at start and on every change: a worker reads it once when it starts, so what it
@@ -582,13 +583,13 @@ async function callToolInner(name, args = {}) {
     // the worker reports what it was loaded with; the files on disk are measured now, so an
     // uncommitted edit counts as a different build from the one the worker started from
     const running = remote && remote.build ? remote.build : 'unknown';
-    // refresh the file too, so a commit made without touching extension/ is still recorded
+    // refresh the file too, so a change made without touching extension/ is still recorded
     writeStamp();
     const now = BUILD;
-    const stale = connected && running !== 'unknown' && (running !== now.commit || (!!remote.buildDirty !== now.dirty));
+    const stale = connected && running !== 'unknown' && running !== now.build;
     return { content: [{ type: 'text', text: JSON.stringify({
       connected, port: PORT, uptimeSec: Math.round((Date.now() - STARTED) / 1000),
-      onDisk: now.commit, onDiskDirty: now.dirty, running,
+      onDisk: now.build, extensionFiles: now.files, running,
       ...(stale ? { staleBuild: true, fix: 'reload Pi Bridge from chrome://extensions: the worker predates the files on disk' } : {}),
       extension: remote || 'no status reply',
     }) }] };
