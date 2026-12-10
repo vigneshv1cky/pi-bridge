@@ -516,7 +516,9 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 function stamp() {
   try {
     const commit = execSync('git rev-parse --short HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
-    const dirty = execSync('git status --porcelain -- extension', { cwd: ROOT, encoding: 'utf8' }).trim().length > 0;
+    const dirty = execSync('git status --porcelain -- extension', { cwd: ROOT, encoding: 'utf8' })
+      .split('\n').map((l) => l.trim()).filter(Boolean)
+      .some((l) => !l.endsWith('extension/lib/build.json'));
     return { commit, dirty, at: new Date().toISOString() };
   } catch { return { commit: 'unknown', dirty: false, at: new Date().toISOString() }; }
 }

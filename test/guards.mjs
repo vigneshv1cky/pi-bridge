@@ -373,6 +373,13 @@ const socketRefusal = await new Promise((resolve) => {
 });
 check('a page origin is refused at the socket', socketRefusal === 403, String(socketRefusal));
 
+// nothing in the run may have taken focus. Measured before the tidy step: closing Pi's last
+// window makes Chrome activate one of its remaining windows, which is macOS, not a raise
+const focusAfter = await focusedNow();
+check('no window changed focus during the run',
+  JSON.stringify(focusAfter) === JSON.stringify(focusBefore),
+  JSON.stringify({ before: focusBefore, after: focusAfter }));
+
 // a recording whose tab goes away must say so rather than assemble a film of the part
 await call('pi_navigate', { url: base + '?rec=1' });
 await call('pi_record_start', { label: 'lost-check' });
@@ -396,12 +403,6 @@ await call('pi_record_start', { label: 'dup' });
 const dup = await call('pi_record_start', { label: 'dup2' });
 check('starting a recording twice reports the refusal', dup.isError, dup.text);
 await call('pi_record_stop', {});
-
-// nothing in the run may have taken focus
-const focusAfter = await focusedNow();
-check('no window changed focus during the run',
-  JSON.stringify(focusAfter) === JSON.stringify(focusBefore),
-  JSON.stringify({ before: focusBefore, after: focusAfter }));
 
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');
