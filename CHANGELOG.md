@@ -4,11 +4,14 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Twenty commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Twenty-two commits after the `v0.2.0` tag, this one included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
 - A fresh clone can start the extension. The worker imports the build stamp statically, the stamp was gitignored and written only by a running server, and the README loaded the extension before starting one, so Chrome could not register the worker. `pnpm install` now writes the stamp through `stamp.mjs`, which the server also uses, and the README installs first.
+
+Documents
+- The commit count here, the build-stamp row's file count and close-all's description match the code again, and the two open findings that contradict the README's promises, restore outside Pi's window and Enter inside a frame, are listed under Known limits until they are fixed.
 
 Command line
 - `pb` gives every call temporary files of its own. Calls made side by side shared `/tmp/pb.req` and `/tmp/pb.out`: six parallel calls in the new test all printed one call's reply.
