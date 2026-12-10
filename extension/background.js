@@ -46,6 +46,24 @@ const KEY_CODES = {
 // the character a key produces, for an editor that waits for text rather than a code
 const KEY_TEXT = { Enter: '\r', Tab: '\t' };
 
+// ---- modifiers, and the editing shortcuts that need a command name ------------
+// `cmd` and `command` are the names a macOS caller reaches for; without the alias
+// the modifier was dropped and the shortcut arrived as a bare letter. Chrome also
+// runs an editing shortcut only when the key event names the command it stands for,
+// so a meta+A that carried nothing but the modifier bit selected nothing at all.
+const MODIFIERS = { alt: 1, ctrl: 2, meta: 4, shift: 8, cmd: 4, command: 4 };
+const SHORTCUTS = { a: ['SelectAll'], c: ['Copy'], v: ['Paste'], x: ['Cut'], z: ['Undo'], 'shift+z': ['Redo'] };
+// the CDP `commands` array for this modifier set and key, or null when the pair is
+// not an editing shortcut: no mapping means no commands, never an empty array
+function shortcutsFor(mods, key) {
+  // the platform modifier is meta on macOS and ctrl with Linux/Windows semantics;
+  // alt belongs to no editing shortcut, so it makes the pair unmapped
+  if (!(mods & 4) && !(mods & 2)) return null;
+  if (mods & 1) return null;
+  const letter = typeof key === 'string' && key.length === 1 ? key.toLowerCase() : '';
+  return SHORTCUTS[(mods & 8 ? 'shift+' : '') + letter] || null;
+}
+
 // ---- what a page is allowed to tell the agent --------------------------------
 // Everything a page supplies is data. Instructions can be hidden where no reader
 // looks — display:none, 0-pixel boxes, text the same colour as its background —
@@ -2181,8 +2199,12 @@ async function handle(cmd) {
     }
     case 'press': {
       const id = cmd.tabId || (await lastUsedTab());
-      const key = cmd.key || 'Enter';
-      if (/^(Enter|NumpadEnter| )$/.test(key) && cmd.confirm !== true) {
+      // text with no key named is typed, not pressed. Defaulting the key to Enter here
+      // pressed Enter ahead of the characters, and on Sheets that committed the name
+      // box and dropped the text into the hidden cell editor
+      const typing = !cmd.key && !!cmd.text;
+      const key = cmd.key || (typing ? '' : 'Enter');
+      if (!typing && /^(Enter|NumpadEnter| )$/.test(key) && cmd.confirm !== true) {
         // the click that put the caret there is better evidence than activeElement:
         // an inactive tab does not always report focus
         const clickedInForm = lastInForm.get(id) === true;
@@ -2193,33 +2215,46 @@ async function handle(cmd) {
         if (inForm) return { tabId: id, refused: 'submit', why: 'this key submits the form under the caret', fix: 'call again with confirm: true' };
       }
       if (cmd.trusted !== false) {
-        const mods = (cmd.modifiers || []).reduce((a, m) => a | ({ alt: 1, ctrl: 2, meta: 4, shift: 8 }[m] || 0), 0);
+        const mods = (cmd.modifiers || []).reduce((a, m) => a | (MODIFIERS[m] || 0), 0);
         const vk = cmd.code || KEY_CODES[key] || 0;
         const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: vk,
                        nativeVirtualKeyCode: vk, modifiers: mods };
         // Enter and Tab carry a character as well as a code, or an editor that waits
         // for text sees a key with no content
         const charText = cmd.text || KEY_TEXT[key];
+        // only an editing shortcut names a command, and Chrome runs the shortcut only
+        // when the event carries that name
+        const commands = shortcutsFor(mods, key);
+        const named = commands ? { commands } : {};
         // a swallowed dispatch used to be reported as a trusted press
         // the key events are the action itself, so a retry would type or submit twice
         const sent = await withDebugger(id, async (target) => {
+          if (typing) {
+            // the characters alone: no key is pressed before or after them
+            await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', modifiers: mods,
+                                                          text: cmd.text, unmodifiedText: cmd.text });
+            return;
+          }
           // the character belongs to the char event alone: sending it on keyDown as well
           // inserts every keystroke twice in a rich editor, which showed up as "HHeelllloo"
-          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base });
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...named });
           if (charText) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: charText, unmodifiedText: charText });
-          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base, ...named });
         }, { retry: false }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
-        if (sent) return { tabId: id, ok: false, trusted: false, key, why: sent };
-        return { tabId: id, trusted: true, key, modifiers: mods };
+        if (sent) return { tabId: id, ok: false, trusted: false, key: key || cmd.text, why: sent };
+        return typing ? { tabId: id, trusted: true, typed: cmd.text, modifiers: mods }
+                      : { tabId: id, trusted: true, key, modifiers: mods };
       }
       const out = await run(id, (spec) => {
         const el = document.activeElement || document.body;
+        // typed text carries no Enter key code either
+        const keyCode = spec.code ?? (spec.typing ? 0 : 13);
         for (const type of ['keydown', 'keypress', 'keyup']) {
-          el.dispatchEvent(new KeyboardEvent(type, { key: spec.key, keyCode: spec.code || 13, bubbles: true, cancelable: true }));
+          el.dispatchEvent(new KeyboardEvent(type, { key: spec.key, keyCode, bubbles: true, cancelable: true }));
         }
         return { ok: true, active: (el.tagName || '').toLowerCase() };
-      }, [{ key, code: cmd.code }]).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, [{ key: key || cmd.text, code: cmd.code, typing }]).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, ...out };
     }

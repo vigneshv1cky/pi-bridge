@@ -42,6 +42,8 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 <p class="faint">text nobody can read against its background</p>
 <form method="get" action="/thanks.html">
   <input name="plain">
+<input id="keys" value="select me" style="width:200px">
+<script>window.__enters = 0; document.getElementById('keys').addEventListener('keydown', (e) => { if (e.key === 'Enter') window.__enters++; });</script>
   <input type="submit" value="Submit order">
 </form>
 <input type="file" name="upload">
@@ -288,6 +290,19 @@ await call('pi_navigate', { url: base + '?nomenu=1' });
 await new Promise((res) => setTimeout(res, 400));
 r = await call('pi_read_selection', { app: 'sheets' });
 check('a page with no menu refuses instead of returning a stale clipboard', r.isError && !r.raw.ok, r.text);
+
+// 10l: a character is a character, and a shortcut carries its command
+await call('pi_navigate', { url: base + '?keys=1' });
+await new Promise((res) => setTimeout(res, 400));
+await call('pi_click', { selector: '#keys' });
+r = await call('pi_press', { text: 'X' });
+const keyState = await call('pi_eval', { code: "({ value: document.getElementById('keys').value, enters: window.__enters })", world: 'main', confirm: true });
+check('a press carrying text sends no Enter first',
+  /X/.test(keyState.raw.value.value) && keyState.raw.value.enters === 0,
+  JSON.stringify(keyState.raw.value));
+await call('pi_press', { key: 'a', modifiers: ['cmd'] });
+const selLen = await call('pi_eval', { code: 'String(window.getSelection()).length', world: 'main', confirm: true });
+check('cmd+A selects the field, not just presses a key', selLen.raw.value > 5, String(selLen.raw.value));
 
 // 10k: a click that would land on an overlay says so instead of clicking it
 await call('pi_navigate', { url: base + '?covered=1' });

@@ -185,11 +185,12 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {
       to: { type: 'string', enum: ['bottom', 'top', 'by'] }, amount: { type: 'number' },
       settle: { type: 'number', description: 'ms to wait for new content' }, tabId: { type: 'number' } } } },
-  { name: 'pi_press', description: 'Send any key, with modifiers, through the debugger so the page trusts it.',
+  { name: 'pi_press', description: 'Send any key, with modifiers, through the debugger so the page trusts it. With text and no key, the text is inserted as one character event and nothing else — no Enter is implied. Enter is the default only when the call names no key and no text. Meta with A, C, V, X, Z (and shift+Z) carries the editing command Chrome requires, so macOS shortcuts act instead of only changing the selection.',
     inputSchema: { type: 'object', properties: {
       key: { type: 'string', description: 'e.g. Enter, Tab, Escape, a' },
       code: { type: 'number', description: 'virtual key code, e.g. 9 for Tab' },
-      modifiers: { type: 'array', items: { type: 'string', enum: ['alt', 'ctrl', 'meta', 'shift'] } },
+      modifiers: { type: 'array', items: { type: 'string', enum: ['alt', 'ctrl', 'meta', 'cmd', 'command', 'shift'],
+        description: 'cmd and command are aliases for meta, which is the Command key on macOS' } },
       text: { type: 'string' }, trusted: { type: 'boolean' }, tabId: { type: 'number' } } } },
   { name: 'pi_signed_in', description: 'Say whether the page is a login wall or a signed-in view, so an empty result is never mistaken for an empty page.',
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
