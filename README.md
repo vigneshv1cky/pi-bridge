@@ -218,6 +218,16 @@ Measured 2026-12-09 against the signed-in apps:
 
 Neither is readable through `pi_text` or `pi_find` — the grid is a canvas, the document body is painted — which is why the copy route exists. Sheets also needs its Gemini promo dismissed first (a button by role and name) before a cell click lands.
 
+**Writing into Sheets takes three calls, not one** — measured by another session on 2026-12-09, and it corrects an earlier claim here that one call was enough:
+
+```
+1  click the name box, type A4 into it, verify the box holds exactly A4, Enter
+2  F2              — typing alone does not put Sheets into edit mode
+3  pi_type {text, into: "focused"}   then Tab (or Enter) to commit
+```
+
+Named keys now carry their virtual key codes (Enter 13, Tab 9, F2 113 and the rest), because Sheets reads the code rather than the name and ignored a key sent with 0.
+
 A latent bug fell out of this: key events sent the character on both the key-down and the character event, so every keystroke inserted twice — `Hello` arrived as `HHeelllloo`, and `B2` in the name box as `BB22`. The character is now sent once, verified on a plain input where one press yields exactly one `a`.
 
 ## Running JavaScript

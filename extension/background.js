@@ -32,6 +32,20 @@ const log = (...a) => console.log('[pi-bridge]', ...a);
 
 const STORE = 'agentWindow';
 
+// ---- keys named without a code ------------------------------------------------
+// A named key sent with a code of 0 is ignored by any app that reads the code rather
+// than the name, which is how an Enter went nowhere on Sheets. cmd.code still wins
+// when the caller supplies one.
+const KEY_CODES = {
+  Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46,
+  ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+  Home: 36, End: 35, PageUp: 33, PageDown: 34, Space: 32,
+  F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117,
+  F7: 118, F8: 119, F9: 120, F10: 121, F11: 122, F12: 123,
+};
+// the character a key produces, for an editor that waits for text rather than a code
+const KEY_TEXT = { Enter: '\r', Tab: '\t' };
+
 // ---- what a page is allowed to tell the agent --------------------------------
 // Everything a page supplies is data. Instructions can be hidden where no reader
 // looks — display:none, 0-pixel boxes, text the same colour as its background —
@@ -2066,9 +2080,17 @@ async function handle(cmd) {
           if (!el) return null;
           el.scrollIntoView({ block: 'center' });
           const r = el.getBoundingClientRect();
-          return { x: r.x, y: r.y, width: r.width, height: r.height };
+          return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, bottom: r.bottom, vh: window.innerHeight };
         }, [cmd]).catch(() => null);
         if (!rect) { lastUsed.set(id, Date.now()); return { tabId: id, ok: false, why: 'no element for ' + cmd.selector }; }
+        // a hidden editor can sit at y = -9983, where the centre of its box is not a
+        // place a click can reach: the click lands nowhere and the typing after it is lost
+        if (rect.bottom < 0 || rect.top > rect.vh) {
+          lastUsed.set(id, Date.now());
+          return { tabId: id, ok: false, refused: 'offscreen', why: 'the element is outside the viewport',
+                   rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, top: rect.top, bottom: rect.bottom },
+                   fix: 'use into:"focused" after focusing the editor, or scroll it into view first' };
+        }
         // a scripted focus is not focus to a combobox: click it for real first
         const clicked = await trustedClick(id, rect).catch((e) => ({ why: String(e.message || e) }));
         await new Promise((r) => setTimeout(r, 120));
@@ -2080,6 +2102,12 @@ async function handle(cmd) {
       const out = await run(id, (spec) => {
         const el = document.querySelector(spec.selector);
         if (!el) return { ok: false, why: 'no element for ' + spec.selector };
+        const r0 = el.getBoundingClientRect();
+        if (r0.bottom < 0 || r0.top > window.innerHeight) {
+          return { ok: false, refused: 'offscreen', why: 'the element is outside the viewport',
+                   rect: { x: r0.x, y: r0.y, width: r0.width, height: r0.height, top: r0.top, bottom: r0.bottom },
+                   fix: 'use into:"focused" after focusing the editor, or scroll it into view first' };
+        }
         el.focus();
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
         const text = spec.text == null ? '' : String(spec.text);
@@ -2114,16 +2142,19 @@ async function handle(cmd) {
       }
       if (cmd.trusted !== false) {
         const mods = (cmd.modifiers || []).reduce((a, m) => a | ({ alt: 1, ctrl: 2, meta: 4, shift: 8 }[m] || 0), 0);
-        const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: cmd.code || 0,
-                       nativeVirtualKeyCode: cmd.code || 0, modifiers: mods };
+        const vk = cmd.code || KEY_CODES[key] || 0;
+        const base = { key, code: cmd.codeName || key, windowsVirtualKeyCode: vk,
+                       nativeVirtualKeyCode: vk, modifiers: mods };
+        // Enter and Tab carry a character as well as a code, or an editor that waits
+        // for text sees a key with no content
+        const charText = cmd.text || KEY_TEXT[key];
         // a swallowed dispatch used to be reported as a trusted press
         // the key events are the action itself, so a retry would type or submit twice
         const sent = await withDebugger(id, async (target) => {
           // the character belongs to the char event alone: sending it on keyDown as well
           // inserts every keystroke twice in a rich editor, which showed up as "HHeelllloo"
-          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base,
-            text: cmd.text ? undefined : undefined, unmodifiedText: undefined });
-          if (cmd.text) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: cmd.text, unmodifiedText: cmd.text });
+          await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base });
+          if (charText) await cdp(target, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: charText, unmodifiedText: charText });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
         }, { retry: false }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
