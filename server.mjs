@@ -211,9 +211,10 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { q: { type: 'string' }, limit: { type: 'number' } } } },
   { name: 'pi_saved_groups', description: 'List saved tab groups Chrome left in the bookmarks bar under an exact title. Reads only.',
     inputSchema: { type: 'object', properties: { title: { type: 'string' },
-      match: { type: 'string', enum: ['exact', 'prefix'], description: 'prefix is for looking around; deletion still needs ids you approved' } } } },
-  { name: 'pi_saved_groups_delete', description: 'Delete saved-group bookmarks by id. Refuses ids that were not returned by pi_saved_groups in this session.',
-    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] } },
+      match: { type: 'string', enum: ['exact', 'prefix'], description: 'prefix is for looking around: deletion reaches only folders titled exactly like Pi\'s group' } } } },
+  { name: 'pi_saved_groups_delete', description: 'Delete saved Pi groups by id: the bookmark folders titled Pi that pi_saved_groups lists. Needs confirm, because a deletion cannot be undone; refuses the whole call when any id is not such a folder or was not returned by pi_saved_groups in this session.',
+    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } },
+      confirm: { type: 'boolean', description: 'required: a deleted bookmark folder cannot be restored' } }, required: ['ids'] } },
   { name: 'pi_close_window', description: 'Close one window, but only when every tab in it is exactly the list of urls given. Requires confirm, and force as well unless every tab in it is in Pi\'s record: the urls prove which window was meant, not whose it is, so the owner\'s window, or one left behind by an earlier session, needs both.',
     inputSchema: { type: 'object', properties: { windowId: { type: 'number' },
       expectUrls: { type: 'array', items: { type: 'string' }, description: 'every url the window should hold, in any order' },
@@ -787,6 +788,12 @@ async function callToolInner(name, args = {}) {
       note: 'only windows whose every tab is in a Pi group are ever closed' }) }], isError: true };
   }
   if (name === 'pi_saved_groups_delete') {
+    // a deletion cannot be undone; the extension asks the same, and also refuses any folder not
+    // titled like Pi's group, because a listing by prefix reaches the owner's own folders
+    if (args.confirm !== true) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'delete', why: 'deleting bookmarks cannot be undone',
+        fix: 'call again with confirm: true' }) }], isError: true };
+    }
     const bad = (args.ids || []).filter((id) => !seenGroupIds.has(id));
     if (bad.length) return { content: [{ type: 'text', text: `refused, not from a listing: ${bad.join(', ')}` }], isError: true };
   }

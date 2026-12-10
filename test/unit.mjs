@@ -2,6 +2,7 @@
 import { closeTabs } from '../extension/lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
+import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 
 const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`); };
@@ -134,6 +135,29 @@ const slowStore = (initial) => {
 {
   const mine = closeWindowRefusal({ tabs: [{ id: 1 }, { id: 9 }], opened: new Set([1]), keeperTabId: 9, confirm: true });
   check('a window of Pi\'s own tabs and its keeper closes on confirm alone', mine === null, JSON.stringify(mine));
+}
+
+// ---- deleting saved Pi groups ---------------------------------------------------
+// A removal cannot be undone, and the ids can come from a prefix listing that reaches the
+// owner's own folders.
+{
+  const unconfirmed = deletionRefusal({ ids: ['1'], nodes: [{ id: '1', title: 'Pi' }], groupTitle: 'Pi' });
+  check('deleting saved groups without confirm is refused', !!unconfirmed && unconfirmed.refused === 'delete', JSON.stringify(unconfirmed));
+}
+{
+  const mixed = deletionRefusal({ ids: ['1', '2', '3', '5'], groupTitle: 'Pi', confirm: true,
+    nodes: [{ id: '1', title: 'Pi' }, { id: '2', title: 'Pictures' }, { id: '3', title: 'Pi', url: 'https://example.com' }, null] });
+  const clean = deletionRefusal({ ids: ['1', '4'], nodes: [{ id: '1', title: 'Pi' }, { id: '4', title: ' pi ' }], groupTitle: 'Pi', confirm: true });
+  check('only folders titled like Pi\'s group are deleted, and one other id stops the whole call',
+    !!mixed && mixed.refused === 'delete' && Array.isArray(mixed.bad) && mixed.bad.length === 3 && clean === null,
+    JSON.stringify({ mixed, clean }));
+}
+{
+  const total = deletionOutcome([], ['1', '2']);
+  const partial = deletionOutcome(['1'], ['2']);
+  const none = deletionOutcome(['1', '2'], []);
+  check('a deletion that failed, wholly or in part, is reported as a failure',
+    total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
 }
 
 // ---- one answer to "does this press submit?" -----------------------------------
