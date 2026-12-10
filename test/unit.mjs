@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 
 const results = [];
@@ -117,6 +117,23 @@ const slowStore = (initial) => {
   const { close } = closeList({ tracked: [], groupTabs: [44, 45], keeperTabId: 45,
     tabs: [{ id: 44, windowId: 100, groupId: 9 }, { id: 45, windowId: 100, groupId: 9 }], agentWindow: 100, piGroupId: 9 });
   check('close-all closes Pi\'s group and never the keeper', close.includes(44) && !close.includes(45), JSON.stringify(close));
+}
+
+// ---- closing a whole window -----------------------------------------------------
+// The addresses a caller lists prove which window was meant, not whose it is, and the inventory
+// lists every window's addresses, the owner's included.
+{
+  const tabs = [{ id: 1 }, { id: 2 }];
+  const confirmOnly = closeWindowRefusal({ tabs, opened: new Set([1]), confirm: true });
+  const forced = closeWindowRefusal({ tabs, opened: new Set([1]), force: true, confirm: true });
+  const forceOnly = closeWindowRefusal({ tabs, opened: new Set([1]), force: true });
+  check('a window holding a tab outside Pi\'s record closes only on force and confirm together',
+    !!confirmOnly && confirmOnly.refused === 'not-mine' && forced === null && !!forceOnly,
+    JSON.stringify({ confirmOnly, forced, forceOnly }));
+}
+{
+  const mine = closeWindowRefusal({ tabs: [{ id: 1 }, { id: 9 }], opened: new Set([1]), keeperTabId: 9, confirm: true });
+  check('a window of Pi\'s own tabs and its keeper closes on confirm alone', mine === null, JSON.stringify(mine));
 }
 
 // ---- one answer to "does this press submit?" -----------------------------------

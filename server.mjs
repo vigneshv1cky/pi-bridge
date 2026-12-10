@@ -214,10 +214,11 @@ const TOOLS = [
       match: { type: 'string', enum: ['exact', 'prefix'], description: 'prefix is for looking around; deletion still needs ids you approved' } } } },
   { name: 'pi_saved_groups_delete', description: 'Delete saved-group bookmarks by id. Refuses ids that were not returned by pi_saved_groups in this session.',
     inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] } },
-  { name: 'pi_close_window', description: 'Close one window, but only when every tab in it is exactly the list of urls given. Proof by enumeration, for a window left behind by an earlier session where no group or tab record remains. Requires confirm.',
+  { name: 'pi_close_window', description: 'Close one window, but only when every tab in it is exactly the list of urls given. Requires confirm, and force as well unless every tab in it is in Pi\'s record: the urls prove which window was meant, not whose it is, so the owner\'s window, or one left behind by an earlier session, needs both.',
     inputSchema: { type: 'object', properties: { windowId: { type: 'number' },
       expectUrls: { type: 'array', items: { type: 'string' }, description: 'every url the window should hold, in any order' },
-      confirm: { type: 'boolean' } }, required: ['windowId', 'expectUrls', 'confirm'] } },
+      confirm: { type: 'boolean' },
+      force: { type: 'boolean', description: 'required with confirm when any tab in the window is not in Pi\'s record' } }, required: ['windowId', 'expectUrls', 'confirm'] } },
   { name: 'pi_close_stray', description: 'Close windows left behind by an earlier session, but only where every tab in the window is both in Pi\'s tab record and in a Pi group. Both proofs are required, because either alone can be true of a window the owner is using, and a window holding anything of his is left alone. Requires confirm.',
     inputSchema: { type: 'object', properties: {
       confirm: { type: 'boolean', description: 'required: this closes windows' } }, required: ['confirm'] } },

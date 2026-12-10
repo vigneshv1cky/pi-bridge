@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Twelve commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Thirteen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - A fresh clone can start the extension. The worker imports the build stamp statically, the stamp was gitignored and written only by a running server, and the README loaded the extension before starting one, so Chrome could not register the worker. `pnpm install` now writes the stamp through `stamp.mjs`, which the server also uses, and the README installs first.
@@ -14,6 +14,7 @@ Tab ownership
 - Close-all closes a recorded tab only while it sits in Pi's window or Pi's group; one anywhere else is left open and reported as spared. When the tabs cannot be listed, nothing is closed.
 - A call that names no tab uses one of Pi's, or opens a blank one. It used to take the first tab in Pi's window whoever owned it: the guard suite's first watch assertion failed with "Cannot access a chrome:// URL" at the committed head while Pi's window held such a page outside the record.
 - The record is read once and shared by every caller, and a tab closed while it is being read does not come back from storage.
+- Closing a window by its addresses needs force as well as confirm unless every tab in it is in Pi's record. The addresses prove which window was meant, not whose it is, and the inventory lists every window's addresses, so confirm alone could close the owner's window, against the README's promise that anything outside Pi's window closes only on force and confirm together.
 
 Submissions
 - One check decides whether a press submits a form, in `extension/lib/submitGate.js`, and every path that presses asks it. The seven copies it replaces looked only at the matched element or the innermost element under the point, so a submit button whose label sits in an inner element was pressed without confirmation by coordinate, by role and name and by a selector naming the label; three of them treated a check that failed as a pass; and a carriage return typed as text, trusted typing's focusing click, the pagination walk and the accessibility-tree fallback had no check at all. Before this change each of those seven routes pressed the guard suite's submit button without a yes.
@@ -30,6 +31,7 @@ Tools
 
 Tests
 - Eight unit assertions cover the record and close-all's list. Five of them failed against the code they replace.
+- Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - A parity assertion fails unless every module the extension imports is tracked by git or written by the install step; it failed on the build stamp before the install step wrote it. Eleven parity assertions now.
 - Eight guard assertions on a page whose submit button carries its label in an inner element, with a form inside a shadow root that only the accessibility tree reaches: seven refusals, all of which failed against the code they replace, and a plain button with an inner label that must still click. Sixty-eight assertions now. Four unit assertions cover the check's decisions, eighteen in all.
 - The README's benchmark table is compared with the newest committed run, row for row, along with both four-page figures. The table had been transcribed by hand and disagreed with its own result file in all nine rows.

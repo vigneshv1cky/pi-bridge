@@ -61,6 +61,21 @@ export function createTabRecord(store) {
   };
 }
 
+// Closing a whole window named by its tab addresses. The addresses prove which window was meant,
+// not whose it is, and the inventory lists every window's addresses, the owner's included. Confirm
+// alone therefore closes a window only when every tab in it is Pi's: in the record, or the blank
+// keeper close-all leaves. Any other window, the owner's or one left by an earlier session, closes
+// only on force and confirm together, which is what the README always promised; until 2026-12-10
+// confirm alone closed any window whose addresses were listed.
+export function closeWindowRefusal({ tabs = [], opened = new Set(), keeperTabId, force, confirm }) {
+  const strangers = tabs.filter((t) => !t || !(opened.has(t.id) || t.id === keeperTabId));
+  if (!strangers.length) return null;
+  if (force === true && confirm === true) return null;
+  return { refused: 'not-mine', strangers: strangers.length,
+           why: strangers.length + ' tab(s) in that window are not in Pi\'s record',
+           fix: 'pass force: true with confirm: true to close it anyway' };
+}
+
 // What close-all may close: the tabs in the record and in Pi's group, never the keeper, and only
 // where they still sit in Pi's window or in Pi's group. A recorded tab anywhere else was moved out
 // by the owner, or carries a number Chrome has given to someone else; either way it is not Pi's to
