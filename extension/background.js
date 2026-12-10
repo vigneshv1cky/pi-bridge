@@ -162,10 +162,6 @@ chrome.downloads.onCreated.addListener(async (item) => {
   log('blocked a download the page started on its own');
 });
 
-// the element a click would really hit, and whether that submits a form
-const CLICKABLE = 'button, a, [role=button], label, li, td, span, div, input[type=submit], input[type=button], input[type=image]';
-
-
 async function rememberWindow(id) {
   agentWindow = id;
   await chrome.storage.session.set({ [STORE]: id }).catch(() => undefined);
@@ -316,23 +312,6 @@ async function waitReady(tabId, want = 'interactive', ms = 15000) {
     await new Promise(r => setTimeout(r, 60));
   }
   return 'timeout';
-}
-
-
-// LinkedIn and several modern sites render inside shadow roots; querySelectorAll
-// stops at the boundary, so walk every shadow root before giving up.
-function deepAll(selector) {
-  const found = [];
-  const roots = [document];
-  const seen = new Set();
-  while (roots.length) {
-    const root = roots.pop();
-    if (!root || seen.has(root)) continue;
-    seen.add(root);
-    root.querySelectorAll(selector).forEach((n) => found.push(n));
-    root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) roots.push(el.shadowRoot); });
-  }
-  return found;
 }
 
 async function run(tabId, fn, args) {
@@ -696,13 +675,11 @@ function forgetSession(tabId) {
 
 async function withDebugger(tabId, fn, opts = {}) {
   const target = { tabId };
-  // a press or release sent to a tab that is not in front is discarded silently, while
-  // a move is delivered; the tab is brought to the front of Pi's window and the page is
-  // told it has focus, which is the documented way to reach a background tab.
-  // A move alone needs none of it, so it does not pay for it.
+  // a press or release sent to a tab that is not in front is discarded silently, so focus
+  // emulation is switched on when the attachment is made, below: that is what makes presses
+  // land in a window that is deliberately not front.
   // tabs are never activated: on macOS that raises Chrome over whatever the owner is doing
-  // (it did, twice on 2026-12-09, once mid-sentence in his terminal). Focus emulation below
-  // is what makes presses land in a window that is deliberately not front.
+  // (it did, twice on 2026-12-09, once mid-sentence in his terminal).
   if (!attachedTabs.has(tabId)) {
     try { await chrome.debugger.attach(target, '1.3'); }
     catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
@@ -1011,7 +988,7 @@ async function handle(cmd) {
         await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
         await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
         return { clicked: start };
-      }, { activate: action !== 'move', retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, action, ...sent };
     }
@@ -1405,7 +1382,7 @@ async function handle(cmd) {
         const tabs = [...new Set(interceptRules.map((r) => r.tabId).filter((t) => typeof t === 'number'))];
         interceptRules = [];
         for (const t of tabs.length ? tabs : [id]) {
-          await withDebugger(t, (target) => cdp(target, 'Fetch.disable'), { activate: false }).catch(() => undefined);
+          await withDebugger(t, (target) => cdp(target, 'Fetch.disable')).catch(() => undefined);
           await release(t, 'intercept');
         }
         return { tabId: id, intercepting: 0, cleared: true, disarmed: tabs };
@@ -1507,7 +1484,7 @@ async function handle(cmd) {
           if (b && b.body) e.body = b.base64Encoded ? '(base64) ' + b.body.slice(0, 2000) : b.body.slice(0, 20000);
         } catch { /* the body is gone once the page has moved on */ }
       }
-      const har = { log: { version: '1.2', creator: { name: 'pi-bridge', version: '0.1.0' },
+      const har = { log: { version: '1.2', creator: { name: 'pi-bridge', version: chrome.runtime.getManifest().version },
         pages: [], entries: entries.map((e) => ({ startedDateTime: new Date(e.at).toISOString(),
           request: { method: e.method, url: e.url, httpVersion: '', headers: [], queryString: [], cookies: [], headersSize: -1, bodySize: -1 },
           response: { status: e.status || 0, statusText: e.error || '', httpVersion: '', headers: [], cookies: [],
@@ -2347,7 +2324,7 @@ async function handle(cmd) {
           // only this arm may expire itself, and never by taking the screen
           if (pendingChooser !== arm) return;
           pendingChooser = null;
-          withDebugger(id, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false }), { activate: false }).catch(() => undefined);
+          withDebugger(id, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false })).catch(() => undefined);
         }, CHOOSER_MS);
         let installed = null;
         try {
@@ -2920,7 +2897,7 @@ function connect(opts) {
   ws.onopen = () => {
     if (generation !== connectGeneration) return;
     log('connected to Pi');
-    ws.send(JSON.stringify({ hello: 'pi-bridge', version: '0.1.0' }));
+    ws.send(JSON.stringify({ hello: 'pi-bridge', version: chrome.runtime.getManifest().version }));
     try { ws.send(JSON.stringify({ id: 0, command: { type: 'ping' } })); } catch {}
   };
   ws.onmessage = async (ev) => {
