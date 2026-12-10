@@ -2,7 +2,7 @@
 
 A Chrome extension and an MCP server that let an agent drive a browser in a window of its own. It never touches the owner's tabs, and it refuses the actions that can cost something without an explicit yes.
 
-**52 tools.** Everything measured below was taken on this machine on 2026-12-09.
+**55 tools.** Everything measured below was taken on this machine on 2026-12-09, and the sections that record a bug carry the date it was found.
 
 ## How it fits together
 
@@ -131,6 +131,22 @@ Actions with consequences are refused unless the call carries `confirm: true`:
 
 **A retry cannot act twice.** Any call may carry `idempotencyKey`; a second call with the same key returns the first reply, marked `replayed` with its age, for five minutes. The journal wraps every tool, including the seven answered inside the server process, where it used to be unreachable.
 
+## One window, and the one tool allowed to raise it
+
+Pi owns a single window, created unfocused, and every tab it opens lives in it. Nothing in the ordinary paths activates that window: clicks, typing, navigation, screenshots, recording and tree queries all run without taking focus or reordering your windows.
+
+**Two calls used to break that and no longer do.** `Page.bringToFront` was sent on every attachment and could raise Pi's window over your work — removed on 2026-12-09 after it moved the owner's screen mid-task. Tabs are still activated inside Pi's window, which Chrome's own documentation says does not focus a window; presses land because focus is emulated for the page.
+
+**`pi_handoff` is the single exception, deliberately.** It raises Pi's window so a sign-in needing a password, a code or a captcha can be completed, requires `confirm: true`, and lowers the window afterwards.
+
+## Coordination: one session per bridge
+
+A second agent using the same bridge is not isolated from the first: they share one window, one tab record and one watcher. On 2026-12-09 two sessions did exactly this and each was reading the other's tabs — the guard suite failed on assertions that were true for code and false for the contended browser.
+
+Rules that follow: one session drives the bridge at a time; the guard suite no longer closes all tabs at startup, because that took the browser away from other work; and `pi_close_all` reports a clean close as success, so a caller does not retry a destructive call it was told had failed.
+
+Per-session Chrome profiles were designed and rejected: a profile *is* the cookie jar, so a separate profile is not signed in, and cloning his profile needs Chrome quit and can invalidate a Google session on either copy.
+
 ## Recording
 
 A recording is frames on disk plus the time each was painted. The video is assembled from those timestamps at a constant 60 fps, which is the only way a frame count means anything.
@@ -239,8 +255,8 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 40 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
-- **`test/unit.mjs` — 5 assertions**, no browser and no bridge: the rules that must hold whatever Chrome does, starting with the tab record — a tab that refuses to close stays in it, is not unmarked, and the refused set says so. This is how the branch that used to be untestable ("a browser that misbehaves on demand") is now covered: the loop is a pure function in `extension/lib/closeTabs.js`, tested with a remover that throws.
+- **`test/guards.mjs` — 49 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/unit.mjs` — 6 assertions**, no browser and no bridge: the rules that must hold whatever Chrome does, starting with the tab record — a tab that refuses to close stays in it, is not unmarked, and the refused set says so. This is how the branch that used to be untestable ("a browser that misbehaves on demand") is now covered: the loop is a pure function in `extension/lib/closeTabs.js`, tested with a remover that throws.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
 ## Security
@@ -274,6 +290,7 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 - One recording at a time, one watcher at a time — they are single values in the extension, so a second request is refused rather than keyed by tab.
 - The body mirror keeps fifty entries; a very long session still loses the oldest.
 - A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
+- The window `pi_close_all` keeps for a refused tab is not closable by `pi_reset`; the fix is written and parked rather than shipped (2026-12-09).
 - A tab that refuses to close has no assertion: making one refuse on demand needs a browser that behaves differently from this one. What that costs was found the hard way on 2026-12-09 — `pi_close_all` used to clear its tab record wholesale, so the survivors became unprovable and a window of them was unclosable by any tool. A failed tab now stays in the record, is reported in `refused`, and the closed count excludes it.
 
 ## Behaviour worth knowing
