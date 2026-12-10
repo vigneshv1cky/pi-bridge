@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -123,6 +123,30 @@ const slowStore = (initial) => {
   const { close } = closeList({ tracked: [], groupTabs: [44, 45], keeperTabId: 45,
     tabs: [{ id: 44, windowId: 100, groupId: 9 }, { id: 45, windowId: 100, groupId: 9 }], agentWindow: 100, piGroupId: 9 });
   check('close-all closes Pi\'s group and never the keeper', close.includes(44) && !close.includes(45), JSON.stringify(close));
+}
+
+// ---- closing one tab -------------------------------------------------------------
+// The rule close-all keeps applies to one tab as well: a tab Chrome refused to close stays in the
+// record, and the reply says so instead of reporting a close that did not happen.
+{
+  const opened = new Set([5]);
+  const unmarked = [];
+  const reply = await closeOneTab(5, { opened, ungroup: async () => {},
+    remove: async () => { throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); },
+    unmark: (id) => { unmarked.push(id); opened.delete(id); } });
+  check('closing one tab that Chrome refuses keeps it in the record and says so',
+    Array.isArray(reply.refused) && reply.refused[0] === 5 && reply.closed === undefined && unmarked.length === 0 && opened.has(5),
+    JSON.stringify({ reply, unmarked }));
+}
+{
+  const reply = await closeOneTab(undefined, { opened: new Set(), ungroup: async () => {}, remove: async () => {}, unmark: () => {} });
+  check('closing with no tab named is an error, not a success', reply.ok === false, JSON.stringify(reply));
+}
+{
+  const opened = new Set([6]);
+  const reply = await closeOneTab(6, { opened, ungroup: async () => {},
+    remove: async () => { throw new Error('No tab with id: 6.'); }, unmark: (id) => opened.delete(id) });
+  check('closing a tab that is already gone clears it from the record', reply.closed === 6 && !opened.has(6), JSON.stringify(reply));
 }
 
 // ---- closing a whole window -----------------------------------------------------

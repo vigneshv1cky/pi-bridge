@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Sixteen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Seventeen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -23,6 +23,7 @@ Tab ownership
 - Close-all closes a recorded tab only while it sits in Pi's window or Pi's group; one anywhere else is left open and reported as spared. When the tabs cannot be listed, nothing is closed.
 - A call that names no tab uses one of Pi's, or opens a blank one. It used to take the first tab in Pi's window whoever owned it: the guard suite's first watch assertion failed with "Cannot access a chrome:// URL" at the committed head while Pi's window held such a page outside the record.
 - The record is read once and shared by every caller, and a tab closed while it is being read does not come back from storage.
+- Closing one tab keeps a tab Chrome refused to close in the record and reports it as refused, the rule close-all already kept. It swallowed the refusal, dropped the tab from the record and reported it closed; a call naming no tab is now an error instead of a success.
 - Closing a window by its addresses needs force as well as confirm unless every tab in it is in Pi's record. The addresses prove which window was meant, not whose it is, and the inventory lists every window's addresses, so confirm alone could close the owner's window, against the README's promise that anything outside Pi's window closes only on force and confirm together.
 
 Submissions
@@ -43,6 +44,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- Three unit assertions cover closing one tab: a refusal kept and reported, no tab named, a tab already gone. The first two failed against the code they replace. Thirty unit assertions now.
 - A unit assertion runs the watcher in a temporary folder: a stamp write must not fire it and an edit must. It failed against the code it replaces. Twenty-seven unit assertions now.
 - A parity assertion fails unless every module the extension imports is tracked by git or written by the install step; it failed on the build stamp before the install step wrote it. Eleven parity assertions now.
 - Eight guard assertions on a page whose submit button carries its label in an inner element, with a form inside a shadow root that only the accessibility tree reaches: seven refusals, all of which failed against the code they replace, and a plain button with an inner label that must still click. Sixty-eight assertions now. Four unit assertions cover the check's decisions, eighteen in all.

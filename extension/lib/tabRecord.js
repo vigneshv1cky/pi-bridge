@@ -1,3 +1,5 @@
+import { closeTabs } from './closeTabs.js';
+
 // The record of tabs Pi opened, and what close-all may close.
 //
 // The record is durable because a reload of the extension clears session storage, and a cleared
@@ -59,6 +61,25 @@ export function createTabRecord(store) {
       write();
     },
   };
+}
+
+// Closing one tab by its id. An id outside the record may name one of the owner's tabs, and a
+// wrong id must fail rather than shut something he is using, so it needs force and confirm
+// together. The rule close-all keeps holds here too: a tab Chrome refused to close stays in the
+// record and the reply says so. Until 2026-12-10 the refusal was swallowed, the tab unmarked and
+// the close reported, and a call naming no tab was reported as a success.
+export async function closeOneTab(id, { opened, force, confirm, ungroup, remove, unmark }) {
+  if (!id) return { ok: false, why: 'give the tabId of the tab to close' };
+  if (!opened.has(id) && !(force === true && confirm === true)) {
+    return { tabId: id, refused: 'not-mine', why: 'that tab is not in Pi\'s tab record',
+             fix: 'pass force: true with confirm: true to close it anyway' };
+  }
+  // a group that dies with its window can be saved by Chrome into the bookmarks bar, so the tab
+  // leaves its group before it closes
+  await Promise.resolve().then(() => ungroup(id)).catch(() => undefined);
+  const { refused } = await closeTabs([id], { remove, unmark });
+  if (refused.length) return { tabId: id, refused, why: 'Chrome did not close the tab, so it stays in Pi\'s record' };
+  return { closed: id };
 }
 
 // Closing a whole window named by its tab addresses. The addresses prove which window was meant,

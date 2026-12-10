@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 const PORT = 8791;
@@ -2785,25 +2785,16 @@ async function handle(cmd) {
       return { tabs: tabs.filter(t => t.id && opened.has(t.id)).map(t => ({ id: t.id, url: t.url, title: t.title, active: t.active })) };
     }
     case 'close': {
-      if (cmd.tabId) {
-        // an id that is not in the record is not Pi's to close: it may name one of the owner's
-        // tabs, and a wrong id must fail rather than shut something he is using. Both switches
-        // are required for the override, so neither is reached by accident
-        if (!opened.has(cmd.tabId) && !(cmd.force === true && cmd.confirm === true)) {
-          return { tabId: cmd.tabId, refused: 'not-mine', why: 'that tab is not in Pi\'s tab record',
-                   fix: 'pass force: true with confirm: true to close it anyway' };
-        }
-        // a group that dies with its window can be saved by Chrome into the bookmarks bar,
-        // so ungroup first, then close, then drop the window if it is now empty
-        await chrome.tabs.ungroup([cmd.tabId]).catch(() => undefined);
-        await chrome.tabs.remove(cmd.tabId).catch(() => undefined);
-        unmarkOpened(cmd.tabId);
-        if (agentWindow !== undefined && opened.size === 0) {
-          const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
-          if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; keeperTabId = undefined; }
-        }
+      // the record check, the force-and-confirm override and the refused-close rule are in
+      // lib/tabRecord.js, where they are tested
+      const reply = await closeOneTab(cmd.tabId, { opened, force: cmd.force, confirm: cmd.confirm,
+        ungroup: (id) => chrome.tabs.ungroup([id]), remove: (id) => chrome.tabs.remove(id), unmark: (id) => unmarkOpened(id) });
+      // a window the close left empty goes too
+      if (reply.closed !== undefined && agentWindow !== undefined && opened.size === 0) {
+        const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
+        if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; keeperTabId = undefined; }
       }
-      return { closed: cmd.tabId };
+      return reply;
     }
     case 'closeAll': {
       // a worker restart loses the in-memory record, so the sweep also takes the tabs sitting in
