@@ -4,7 +4,13 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Nine commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Ten commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+
+Tab ownership
+- The tab record is discarded when Chrome starts. It lives in durable storage so that an extension reload cannot lose it, but durable storage outlives the browser as well, and Chrome numbers tabs afresh in every session: a record from the previous session survived a restart, and the first close-all after it could close whichever of the owner's tabs had been given a recorded number. An extension reload or update still keeps the record.
+- Close-all closes a recorded tab only while it sits in Pi's window or Pi's group; one anywhere else is left open and reported as spared. When the tabs cannot be listed, nothing is closed.
+- A call that names no tab uses one of Pi's, or opens a blank one. It used to take the first tab in Pi's window whoever owned it: the guard suite's first watch assertion failed with "Cannot access a chrome:// URL" at the committed head while Pi's window held such a page outside the record.
+- The record is read once and shared by every caller, and a tab closed while it is being read does not come back from storage.
 
 Tools
 - The JSON catcher attaches through the shared helper. It used to attach the debugger itself, so page setup never ran and a page that raised a dialog before its fetch was never answered: measured on one such page, the call ended at the 45 s deadline with no body and no dialog recorded, and now returns the body in 2.1 s with the alert logged as dismissed.
@@ -13,6 +19,7 @@ Tools
 - Two declarations nothing called, the activation option three call sites passed to a helper that never read it, and the stale `extension/lib/build.json` are gone. The comment above the helper now describes what it does.
 
 Tests
+- Eight unit assertions cover the record and close-all's list, fourteen in all. Five of them failed against the code they replace.
 - The README's benchmark table is compared with the newest committed run, row for row, along with both four-page figures. The table had been transcribed by hand and disagreed with its own result file in all nine rows.
 - Every parity check fails when its harvest is empty. Five of them passed over nothing, so a renamed marker or a changed quote style disarmed the suite while it printed passes, and the six harvest sizes are now printed on every run.
 - The guard suite serves a page that alerts before it fetches and requires three things of one call: no error, the JSON body caught, and an alert of that kind recorded against the tab the call opened. The third cannot pass by accident.
