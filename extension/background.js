@@ -945,7 +945,8 @@ async function handle(cmd) {
       // the page is asked what that is, and an answer it cannot give is not a "no"
       if (!/^(move|wheel)$/.test(cmd.action || 'click') && cmd.confirm !== true) {
         const under = await run(id, submitProbe, [{ by: 'point', x: Math.round(start.x), y: Math.round(start.y) }]).catch(() => null);
-        const no = submitRefusal(under);
+        // a coordinate cannot see into a frame, so a press that lands on one needs the yes as well
+        const no = submitRefusal(under, '', { frames: true });
         if (no) return { tabId: id, ...no };
       }
       const button = cmd.button || 'left';
@@ -1124,7 +1125,9 @@ async function handle(cmd) {
             const facts = await withDebugger(id, (target) => nodeProbe(target, hit.backendNodeId)).catch(() => null);
             const no = submitRefusal(facts, hit.name);
             if (no) return { tabId: id, ...no, where: 'inside a frame' };
-            if (facts.inForm) {
+            // a control that belongs to the frame's form, as before: a link or a plain element
+            // merely sitting inside the form does not need the yes
+            if (facts.owned) {
               return { tabId: id, refused: 'submit', what: facts.label || hit.name, where: 'inside a frame',
                        why: 'this control sits in a form inside a frame', fix: 'call again with confirm: true' };
             }
@@ -2269,7 +2272,8 @@ async function handle(cmd) {
         // the click that put the caret there is better evidence than activeElement:
         // an inactive tab does not always report focus
         const clickedInForm = lastInForm.get(id) === true;
-        const probe = clickedInForm ? null : await run(id, submitProbe, [{ by: 'focus' }]).catch(() => null);
+        // typed text is judged by the field itself, so the field is always asked for it
+        const probe = clickedInForm && !typing ? null : await run(id, submitProbe, [{ by: 'focus' }]).catch(() => null);
         const no = keyRefusal({ kind, typing, probe, clickedInForm });
         if (no) return { tabId: id, ...no };
       }

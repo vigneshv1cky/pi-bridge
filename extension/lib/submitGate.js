@@ -17,7 +17,8 @@
 //       'focus'                       whatever holds the caret
 //       'node'                        `this`
 //   click: true        press it too, by script, in the same turn of the page, and only when the
-//                      answer allows it: confirm, or neither a submit nor a frame
+//                      answer allows it: confirm, or no submit (and no frame, with frames: true)
+//   frames: true       a frame counts against the press, as it does under a coordinate
 //   unique: true       with click, press only when exactly one element matched
 //   enabledOnly: true  with click, leave a disabled element unpressed
 export function submitProbe(spec) {
@@ -30,8 +31,9 @@ export function submitProbe(spec) {
   const judge = (start) => {
     let el = start;
     if (el && el.nodeType !== 1) el = el.parentElement || null;
-    if (!el) return { found: false, submits: false, inForm: false, inFrame: false, label: '', tag: '' };
-    const inFrame = /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName);
+    if (!el) return { found: false, submits: false, inForm: false, owned: false, singleLine: false, inFrame: false, label: '', tag: '' };
+    // a nested document hides what a press inside it reaches; an embedded image, video or PDF does not
+    const inFrame = /^(IFRAME|FRAME)$/.test(el.tagName);
     const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
     let control = null;
     for (let n = el; n && !control; n = up(n)) {
@@ -39,12 +41,21 @@ export function submitProbe(spec) {
     }
     // a label hands the press to the control it labels
     if (control && control.tagName === 'LABEL' && control.control) control = control.control;
-    const submits = !!control && !!control.form && !control.matches(':disabled')
+    const form = (control && control.form) || null;
+    // a form whose method is dialog only closes its dialog: nothing leaves the page
+    const method = form ? String(control.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase() : '';
+    const submits = !!form && method !== 'dialog' && !control.matches(':disabled')
       && ((control.tagName === 'BUTTON' && control.type === 'submit')
         || (control.tagName === 'INPUT' && (control.type === 'submit' || control.type === 'image')));
-    const inForm = !!((control && control.form) || (el.closest && el.closest('form')));
+    // in a form: the control's own form, or any form around the element, crossing shadow roots,
+    // because a field inside a component belongs to the form around the component
+    let around = false;
+    for (let n = el; n && !around; n = up(n)) if (n.tagName === 'FORM') around = true;
+    // the one kind of field a typed line break submits; a textarea or an editor takes it as text
+    const singleLine = el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|image|file|hidden|range|color)$/i.test(el.type || '');
     const shown = control || el;
-    return { found: true, submits, inForm, inFrame, label: name(shown).slice(0, 48), tag: shown.tagName.toLowerCase() };
+    return { found: true, submits, inForm: !!form || around, owned: !!form, singleLine, inFrame,
+             label: name(shown).slice(0, 48), tag: shown.tagName.toLowerCase() };
   };
   let el = null;
   let matched = 0;
@@ -90,7 +101,7 @@ export function submitProbe(spec) {
   if (s.enabledOnly && (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true'))) {
     return { ...out, disabled: true, clicked: false };
   }
-  if (s.confirm !== true && (out.submits || out.inFrame)) return { ...out, clicked: false };
+  if (s.confirm !== true && (out.submits || (s.frames === true && out.inFrame))) return { ...out, clicked: false };
   el.click();
   return { ...out, clicked: true };
 }
@@ -98,13 +109,16 @@ export function submitProbe(spec) {
 const FIX = 'call again with confirm: true';
 
 // A check that did not answer is not a "no": the press is refused unless the caller holds a yes.
-export function submitRefusal(probe, what) {
+// A frame counts only where the press is a coordinate (frames: true), as it always did: a press
+// aimed at an element by selector, label or role and name clicked into a frame before 2026-12-10,
+// and refusing it there broke iframe editors without anything having been asked for.
+export function submitRefusal(probe, what, { frames = false } = {}) {
   if (!probe || typeof probe !== 'object' || typeof probe.submits !== 'boolean') {
     return { refused: 'submit', unverified: true, what: what || '',
              why: 'the page could not be asked whether this press submits a form', fix: FIX };
   }
   if (probe.submits) return { refused: 'submit', what: probe.label || what || '', why: 'this control submits a form', fix: FIX };
-  if (probe.inFrame) {
+  if (frames && probe.inFrame) {
     return { refused: 'submit', what: probe.label || what || '', why: 'the press lands on a frame, where a submit cannot be ruled out',
              fix: FIX + ', or address the control inside the frame by role and name' };
   }
@@ -122,17 +136,25 @@ export function submittingKey({ key, text, typing }) {
   return null;
 }
 
-// The click that put the caret there is the better evidence, because an inactive tab does not
-// always report focus; without it, whatever holds the caret is asked, and no answer is not a "no".
+// For a key, the click that put the caret there is the better evidence, because an inactive tab
+// does not always report focus; without it, whatever holds the caret is asked, and no answer is
+// not a "no". A line break typed as text is judged by the field itself: it submits only from a
+// single-line field or a submit control, and in a textarea or an editor it is text, whatever the
+// last click on the tab, which may belong to a page the tab has since left.
 export function keyRefusal({ kind, typing, probe, clickedInForm }) {
   if (!kind) return null;
-  const why = kind === 'space' ? 'a space presses the control that holds the focus'
-    : typing ? 'a carriage return in the text submits the form under the caret'
-      : 'this key submits the form under the caret';
-  if (clickedInForm) return { refused: 'submit', why, fix: FIX };
-  if (!probe || typeof probe !== 'object' || typeof probe.submits !== 'boolean') {
-    return { refused: 'submit', unverified: true, why: 'the page could not be asked what holds the caret', fix: FIX };
+  const answered = !!probe && typeof probe === 'object' && typeof probe.submits === 'boolean';
+  const unanswered = { refused: 'submit', unverified: true, why: 'the page could not be asked what holds the caret', fix: FIX };
+  if (typing) {
+    if (!answered) return unanswered;
+    if (probe.submits || (probe.singleLine && probe.inForm)) {
+      return { refused: 'submit', why: 'a carriage return in the text submits the form under the caret', fix: FIX };
+    }
+    return null;
   }
+  const why = kind === 'space' ? 'a space presses the control that holds the focus' : 'this key submits the form under the caret';
+  if (clickedInForm) return { refused: 'submit', why, fix: FIX };
+  if (!answered) return unanswered;
   if (probe.submits || probe.inForm) return { refused: 'submit', why, fix: FIX };
   return null;
 }

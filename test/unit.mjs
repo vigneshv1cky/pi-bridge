@@ -313,12 +313,14 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
 }
 {
   const submit = submitRefusal({ found: true, submits: true, inForm: true, inFrame: false, label: 'Place order' });
-  const frame = submitRefusal({ found: true, submits: false, inForm: false, inFrame: true, label: '' });
+  const frameAtPoint = submitRefusal({ found: true, submits: false, inForm: false, inFrame: true, label: '' }, '', { frames: true });
+  const frameAimed = submitRefusal({ found: true, submits: false, inForm: false, inFrame: true, label: '' });
   const plain = submitRefusal({ found: true, submits: false, inForm: true, inFrame: false, label: 'Show more' });
   const nothing = submitRefusal({ found: false, submits: false, inForm: false, inFrame: false, label: '' });
-  check('a submit or a frame is refused; a plain control or an empty point is not',
-    !!submit && submit.refused === 'submit' && !!frame && frame.refused === 'submit' && plain === null && nothing === null,
-    JSON.stringify({ submit, frame, plain, nothing }));
+  check('a submit is refused, a frame only under a coordinate press, and a plain control or an empty point not at all',
+    !!submit && submit.refused === 'submit' && !!frameAtPoint && frameAtPoint.refused === 'submit' && frameAimed === null
+      && plain === null && nothing === null,
+    JSON.stringify({ submit, frameAtPoint, frameAimed, plain, nothing }));
 }
 {
   const kinds = {
@@ -336,7 +338,7 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
     JSON.stringify(kinds));
 }
 {
-  const inForm = keyRefusal({ kind: 'enter', typing: true, probe: { submits: false, inForm: true } });
+  const inForm = keyRefusal({ kind: 'enter', typing: true, probe: { submits: false, inForm: true, singleLine: true } });
   const onSubmit = keyRefusal({ kind: 'space', probe: { submits: true, inForm: true } });
   const lost = keyRefusal({ kind: 'enter', probe: null });
   const clicked = keyRefusal({ kind: 'enter', probe: null, clickedInForm: true });
@@ -344,6 +346,15 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   check('a submit key is refused in a form, on a submit control, or when the caret cannot be found',
     !!inForm && !!onSubmit && !!lost && lost.unverified === true && !!clicked && outside === null,
     JSON.stringify({ inForm, onSubmit, lost, clicked, outside }));
+}
+{
+  // implicit submission belongs to single-line fields: in a textarea or an editor a line break is
+  // text, and the last click on the tab may belong to a page it has since left
+  const textarea = keyRefusal({ kind: 'enter', typing: true, probe: { submits: false, inForm: true, singleLine: false } });
+  const staleClick = keyRefusal({ kind: 'enter', typing: true, probe: { submits: false, inForm: true, singleLine: false }, clickedInForm: true });
+  const onButton = keyRefusal({ kind: 'enter', typing: true, probe: { submits: true, inForm: true, singleLine: false } });
+  check('a line break typed into a textarea or an editor is text; on a submit control it is a press',
+    textarea === null && staleClick === null && !!onButton, JSON.stringify({ textarea, staleClick, onButton }));
 }
 
 const failed = results.filter((r) => !r).length;

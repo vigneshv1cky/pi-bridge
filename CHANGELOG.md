@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Eighteen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Nineteen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -34,6 +34,7 @@ Tab ownership
 Submissions
 - One check decides whether a press submits a form, in `extension/lib/submitGate.js`, and every path that presses asks it. The seven copies it replaces looked only at the matched element or the innermost element under the point, so a submit button whose label sits in an inner element was pressed without confirmation by coordinate, by role and name and by a selector naming the label; three of them treated a check that failed as a pass; and a carriage return typed as text, trusted typing's focusing click, the pagination walk and the accessibility-tree fallback had no check at all. Before this change each of those seven routes pressed the guard suite's submit button without a yes.
 - A check that cannot answer refuses, reported as `unverified`. A wheel no longer asks, since it presses nothing.
+- Five corrections to the shared check, from an independent review of it the same day. Enter in a component's field inside a form is refused again: the check followed focus into the component and then looked for a form only inside it. A dialog's close button is not a submit, because a form whose method is dialog sends nothing. A frame counts against a press only under a coordinate, as it did before, so a selector, label or role-and-name press aimed at an iframe editor works again. Inside a frame, a control needs the yes when it belongs to the frame's form, not merely when it sits inside one, so a link in a framed sign-in form clicks. A line break typed into a textarea or an editor is text; it is refused only from a single-line field in a form or on a submit control.
 - A label click whose match has no box on screen says so. Its fallback ran the label as a CSS selector, which is never valid, and reported a press that did not happen.
 - The frame search of a label click lowercases the label as every other search does. It compared a lowercased page label with the label as typed, so a label with a capital letter never matched there.
 - The pagination walk, key presses and pointer actions list `confirm` in their schemas; all three already asked for it in their refusals.
@@ -49,6 +50,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- Four guard assertions cover the corrections: a component's field, a dialog's close button, a link in a framed form, and a line break in a textarea. All four failed against the first version of the check; seventy-two guard assertions now. One unit assertion covers the textarea, and the frame assertion now distinguishes a coordinate press. Thirty-four unit assertions.
 - Three unit assertions run `pb` against a stand-in door with a home folder of its own: replies side by side, the token off curl's command line, and one send for a slow call. All three failed against the code they replace, the last by sending the call twice. Thirty-three unit assertions now.
 - Three unit assertions cover closing one tab: a refusal kept and reported, no tab named, a tab already gone. The first two failed against the code they replace. Thirty unit assertions now.
 - A unit assertion runs the watcher in a temporary folder: a stamp write must not fire it and an edit must. It failed against the code it replaces. Twenty-seven unit assertions now.

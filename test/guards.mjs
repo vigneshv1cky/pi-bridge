@@ -62,7 +62,7 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 
 const frame = `<!doctype html><html><body>
 <button onclick="this.textContent='clicked inside'">Inside the frame</button>
-<form method="get" action="/thanks.html"><input name="f"><input type="submit" value="Frame submit"></form>
+<form method="get" action="/thanks.html"><input name="f"><input type="submit" value="Frame submit"><a href="#forgot" style="display:inline-block;padding:6px">Forgot password?</a></form>
 </body></html>`;
 
 // the alert is the first statement, so the fetch on the next line cannot run until the dialog
@@ -80,11 +80,28 @@ const innerPage = `<!doctype html><html><head><meta charset="utf-8"><title>inner
   <input id="q" name="q" style="width:200px">
   <button id="order" style="padding:18px 36px;font-size:18px"><span class="label">Place order</span></button>
   <button type="button" id="more" onclick="this.setAttribute('data-clicked','yes')"><span>Show more</span></button>
+  <textarea id="body" name="body" rows="2" style="width:200px"></textarea>
 </form>
 <ul id="rows"><li>one</li><li>two</li></ul>
 <div id="host"></div>
 <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
   '<form method="get" action="/thanks.html"><button>Pay now</button></form>';</script>
+</body></html>`;
+
+// a field inside a component, in a form: focus sits in the component's shadow root
+const componentPage = `<!doctype html><html><head><meta charset="utf-8"><title>component field</title></head><body>
+<form method="get" action="/thanks.html">
+  <div id="comp" style="display:inline-block;width:240px;height:36px"></div>
+  <button id="send">Send</button>
+</form>
+<script>document.getElementById('comp').attachShadow({ mode: 'open' }).innerHTML =
+  '<input id="inner" style="width:230px;height:30px;box-sizing:border-box">';</script>
+</body></html>`;
+
+// a dialog closed by an icon-only button: a form whose method is dialog sends nothing
+const dialogClosePage = `<!doctype html><html><head><meta charset="utf-8"><title>dialog close</title></head><body>
+<dialog id="dlg" open><p>Details</p><form method="dialog"><button id="close" aria-label="Close" style="padding:12px">
+<svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 2 L14 14 M14 2 L2 14" stroke="black" stroke-width="2"/></svg></button></form></dialog>
 </body></html>`;
 
 const server = http.createServer((req, res) => {
@@ -99,6 +116,8 @@ const server = http.createServer((req, res) => {
   if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/dialog-fetch.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(dialogPage); }
   if (url === '/inner.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(innerPage); }
+  if (url === '/component.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(componentPage); }
+  if (url === '/dialog-close.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(dialogClosePage); }
   res.writeHead(404).end('no');
 });
 
@@ -262,6 +281,40 @@ r = await call('pi_act', { role: 'button', name: 'Show more', action: 'click' })
 const moreClicked = (await call('pi_eval', { code: "document.getElementById('more').getAttribute('data-clicked')" })).raw.value;
 check('a plain button with an inner label still clicks', !r.isError && moreClicked === 'yes',
   JSON.stringify({ act: r.text.slice(0, 80), clicked: moreClicked }));
+
+// 10c2: the shared check must not refuse more than the copies it replaced, nor less. Found by
+// the independent review of 2026-12-10: Enter in a component's field inside a form went
+// unrefused, while a dialog's icon-only close button, a link in a framed form and a line break
+// typed into a textarea were refused
+await call('pi_navigate', { url: base + 'component.html' });
+await new Promise((res) => setTimeout(res, 300));
+const compNode = ((await call('pi_style', { selector: '#comp' })).raw.nodes || [])[0];
+const cb = compNode && compNode.box;
+await call('pi_pointer', { action: 'click', x: cb ? cb.x + cb.w / 2 : 0, y: cb ? cb.y + cb.h / 2 : 0 });
+r = await call('pi_press', { key: 'Enter' });
+check('Enter in a component\'s field inside a form: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await call('pi_navigate', { url: base + 'dialog-close.html' });
+await new Promise((res) => setTimeout(res, 300));
+const closeNode = ((await call('pi_style', { selector: '#close' })).raw.nodes || [])[0];
+const xb = closeNode && closeNode.box;
+r = await call('pi_pointer', { action: 'click', x: xb ? xb.x + xb.w / 2 : 0, y: xb ? xb.y + xb.h / 2 : 0 });
+const dialogOpen = (await call('pi_eval', { code: "document.getElementById('dlg').open" })).raw.value;
+check('a dialog\'s icon-only close button still clicks', !r.isError && dialogOpen === false,
+  JSON.stringify({ click: r.text.slice(0, 80), open: dialogOpen }));
+
+await call('pi_navigate', { url: base + '?frame3=1' });
+await new Promise((res) => setTimeout(res, 400));
+r = await call('pi_act', { role: 'link', name: 'Forgot password?', action: 'click' });
+check('a link inside a framed form still clicks', !r.isError && r.raw.ok === true, r.text);
+
+await openInner(9);
+await call('pi_click', { selector: '#body' });
+r = await call('pi_press', { text: 'a\nb' });
+const typedBody = (await call('pi_eval', { code: "document.getElementById('body').value" })).raw.value;
+check('a line break typed into a textarea in a form is text, not a submit',
+  !r.isError && typeof typedBody === 'string' && typedBody.includes('a') && typedBody.includes('b'),
+  JSON.stringify({ press: r.text.slice(0, 80), value: typedBody }));
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
