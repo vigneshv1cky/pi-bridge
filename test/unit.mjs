@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -119,6 +119,14 @@ const slowStore = (initial) => {
     JSON.stringify({ close, spared }));
 }
 {
+  // a worker that restarted after idling, or was reloaded beside a tab it does not own, can lose
+  // track of Pi's window: a recorded tab still in a group titled Pi is Pi's all the same
+  const { close, spared } = closeList({ tracked: [41], groupTabs: [], tabs: [{ id: 41, windowId: 300, groupId: 7 }],
+    agentWindow: undefined, piGroupIds: new Set([7]) });
+  check('close-all closes a recorded tab in a Pi group even when Pi\'s window is forgotten',
+    close.includes(41) && !spared.includes(41), JSON.stringify({ close, spared }));
+}
+{
   const { close } = closeList({ tracked: [43], groupTabs: [], tabs: [], agentWindow: 100 });
   check('close-all still lists a recorded tab that is already gone, so the record clears', close.includes(43), JSON.stringify(close));
 }
@@ -126,6 +134,14 @@ const slowStore = (initial) => {
   const { close } = closeList({ tracked: [], groupTabs: [44, 45], keeperTabId: 45,
     tabs: [{ id: 44, windowId: 100, groupId: 9 }, { id: 45, windowId: 100, groupId: 9 }], agentWindow: 100, piGroupId: 9 });
   check('close-all closes Pi\'s group and never the keeper', close.includes(44) && !close.includes(45), JSON.stringify(close));
+}
+
+// ---- the tab a call that names none acts on --------------------------------------
+{
+  // the owner dragged Pi's most recent tab into his own window: close-all spares it, and it is his
+  const pick = pickDefaultTab({ lastUsed: new Map([[5, 200], [6, 100]]), opened: new Set([5, 6]),
+    tabs: [{ id: 5, windowId: 900, groupId: -1 }, { id: 6, windowId: 100, groupId: 3 }], agentWindow: 100, piGroupId: 3 });
+  check('a call naming no tab skips a recorded tab the owner has taken into his own window', pick === 6, String(pick));
 }
 
 // ---- closing one tab -------------------------------------------------------------

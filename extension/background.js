@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 const PORT = 8791;
@@ -209,15 +209,25 @@ async function sweep(keep) {
 // a tab this worker can prove it owns: in the record, or blank with nothing on its way to it
 const provableTab = (t) => !!t && !!t.id && (opened.has(t.id) || (t.url === 'about:blank' && !t.pendingUrl));
 
+// Pi's window, read back from session storage, which outlives a worker but not a reload or a
+// browser start. A worker that restarted after idling had lost it in memory, and nothing read it
+// back except the start and install handlers, which an idle restart does not run: the next call
+// opened a second Pi window, and close-all spared the tabs in the first (2026-12-10).
+async function restoreWindow() {
+  if (agentWindow !== undefined) return agentWindow;
+  const kept = (await chrome.storage.session.get(STORE).catch(() => ({})))[STORE];
+  if (typeof kept === 'number') {
+    const w = await chrome.windows.get(kept).catch(() => undefined);
+    if (w) agentWindow = kept;
+  }
+  return agentWindow;
+}
+
 async function adoptOrCreate() {
   // the durable record is read before any proof is asked for: an empty `opened` makes every
   // tab look unproven, so adoption would never succeed where it is legitimate
   await loadOpened();
-  const kept = (await chrome.storage.session.get(STORE).catch(() => ({})))[STORE];
-  if (typeof kept === 'number') {
-    const w = await chrome.windows.get(kept).catch(() => undefined);
-    if (w) { agentWindow = kept; return agentWindow; }
-  }
+  if (await restoreWindow() !== undefined) return agentWindow;
   // Reuse an existing Pi window only when every tab in it can be proven ours. A group named
   // "Pi" is not proof of ownership: the owner can name a group himself, and an earlier version
   // grouped his tabs, so a window holding one unprovable tab is left alone and ensureWindow
@@ -854,6 +864,7 @@ async function trustedKeys(tabId, text, submit) {
 async function handle(cmd) {
   lastActionAt = Date.now();
   await loadOpened();
+  await restoreWindow();
   switch (cmd.type) {
     case 'blank': {
       // Clear any beforeunload a page is holding, so a later close asks nobody anything
@@ -2818,7 +2829,8 @@ async function handle(cmd) {
       // When the tabs cannot be listed, where each one sits is unknown, so nothing is closed
       const everyTab = await chrome.tabs.query({}).catch(() => null);
       if (!everyTab) return { ok: false, why: 'the tabs could not be listed, so nothing was closed' };
-      const { close: ids, spared } = closeList({ tracked, groupTabs, keeperTabId, tabs: everyTab, agentWindow, piGroupId });
+      const { close: ids, spared } = closeList({ tracked, groupTabs, keeperTabId, tabs: everyTab, agentWindow, piGroupId,
+        piGroupIds: await piGroupIdsNow() });
       // a group that dies with its window can be saved by Chrome into the bookmarks bar
       const grouped = ids.filter(Boolean);
       if (grouped.length) { await chrome.tabs.ungroup(grouped).catch(() => undefined); await new Promise((r) => setTimeout(r, 150)); }
@@ -2869,9 +2881,15 @@ async function handle(cmd) {
   }
 }
 
+// the ids of every group titled Pi: proof of ownership only for a tab that is in the record too
+async function piGroupIdsNow() {
+  return new Set((await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => [])).map((g) => g.id));
+}
+
 async function lastUsedTab() {
-  let best, when = 0;
-  for (const [id, t] of lastUsed) if (t >= when && opened.has(id)) { best = id; when = t; }
+  // the most recently used tab of Pi's, while it still sits in Pi's window or a Pi group
+  const everyTab = await chrome.tabs.query({}).catch(() => []);
+  const best = pickDefaultTab({ lastUsed, opened, tabs: everyTab, agentWindow, piGroupId, piGroupIds: await piGroupIdsNow() });
   if (best) return best;
   // nothing used since this worker started: a tab of Pi's own in its window, or a fresh blank one.
   // This used to be the first tab in the window whoever it belonged to, and on 2026-12-10 that was

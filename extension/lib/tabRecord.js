@@ -97,12 +97,36 @@ export function closeWindowRefusal({ tabs = [], opened = new Set(), keeperTabId,
            fix: 'pass force: true with confirm: true to close it anyway' };
 }
 
+// Where a tab of Pi's may be: in Pi's window, in the group this worker made or joined, or in any
+// group titled Pi. The last is what survives a worker that has lost track of its window, after an
+// idle restart or a reload beside a tab it does not own; a group alone proves nothing, so it
+// counts only for a tab that is in the record as well.
+const inPis = (t, { agentWindow, piGroupId, piGroupIds }) =>
+  (agentWindow !== undefined && t.windowId === agentWindow)
+  || (typeof piGroupId === 'number' && t.groupId === piGroupId)
+  || (!!piGroupIds && piGroupIds.has(t.groupId));
+
+// The tab a call that names none acts on: the most recently used tab in the record, while it still
+// sits where Pi's tabs are. A recorded tab the owner has taken into his own window is spared by
+// close-all and is his; until 2026-12-10 the next call naming no tab acted on it there.
+export function pickDefaultTab({ lastUsed, opened, tabs = [], agentWindow, piGroupId, piGroupIds }) {
+  const where = new Map(tabs.map((t) => [t.id, t]));
+  let best, when = -Infinity;
+  for (const [id, t] of lastUsed) {
+    if (!opened.has(id) || t < when) continue;
+    const tab = where.get(id);
+    if (!tab || !inPis(tab, { agentWindow, piGroupId, piGroupIds })) continue;
+    best = id; when = t;
+  }
+  return best;
+}
+
 // What close-all may close: the tabs in the record and in Pi's group, never the keeper, and only
 // where they still sit in Pi's window or in Pi's group. A recorded tab anywhere else was moved out
 // by the owner, or carries a number Chrome has given to someone else; either way it is not Pi's to
 // close, and it is reported as spared. A recorded tab that no longer exists stays in the list,
 // because closing it is what clears it from the record.
-export function closeList({ tracked = [], groupTabs = [], keeperTabId, tabs = [], agentWindow, piGroupId }) {
+export function closeList({ tracked = [], groupTabs = [], keeperTabId, tabs = [], agentWindow, piGroupId, piGroupIds }) {
   const where = new Map(tabs.map((t) => [t.id, t]));
   const close = [];
   const spared = [];
@@ -110,9 +134,7 @@ export function closeList({ tracked = [], groupTabs = [], keeperTabId, tabs = []
     if (!id || id === keeperTabId) continue;
     const t = where.get(id);
     if (!t) { close.push(id); continue; }
-    const inPiWindow = agentWindow !== undefined && t.windowId === agentWindow;
-    const inPiGroup = typeof piGroupId === 'number' && t.groupId === piGroupId;
-    (inPiWindow || inPiGroup ? close : spared).push(id);
+    (inPis(t, { agentWindow, piGroupId, piGroupIds }) ? close : spared).push(id);
   }
   return { close, spared };
 }

@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Nineteen commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Twenty commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -26,6 +26,7 @@ Bookmarks
 Tab ownership
 - The tab record is discarded when Chrome starts. It lives in durable storage so that an extension reload cannot lose it, but durable storage outlives the browser as well, and Chrome numbers tabs afresh in every session: a record from the previous session survived a restart, and the first close-all after it could close whichever of the owner's tabs had been given a recorded number. An extension reload or update still keeps the record.
 - Close-all closes a recorded tab only while it sits in Pi's window or Pi's group; one anywhere else is left open and reported as spared. When the tabs cannot be listed, nothing is closed.
+- Two corrections to that rule, from an independent review the same day. A worker that restarted after idling, or was reloaded beside a tab it does not own, could lose track of Pi's window, and close-all then spared every tab Pi had opened. A recorded tab in any group titled Pi now counts as Pi's, and the worker reads its window back from session storage on every command, so an idle restart no longer opens a second window. And a call naming no tab picks only a recorded tab still in Pi's window or a Pi group: a tab the owner had taken into his own window was spared by close-all, then driven by the next such call.
 - A call that names no tab uses one of Pi's, or opens a blank one. It used to take the first tab in Pi's window whoever owned it: the guard suite's first watch assertion failed with "Cannot access a chrome:// URL" at the committed head while Pi's window held such a page outside the record.
 - The record is read once and shared by every caller, and a tab closed while it is being read does not come back from storage.
 - Closing one tab keeps a tab Chrome refused to close in the record and reports it as refused, the rule close-all already kept. It swallowed the refusal, dropped the tab from the record and reported it closed; a call naming no tab is now an error instead of a success.
@@ -50,6 +51,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- Two unit assertions cover the tab-ownership corrections, a Pi group in a forgotten window and a tab the owner has taken; both failed against the code they replace. Thirty-six unit assertions now.
 - Four guard assertions cover the corrections: a component's field, a dialog's close button, a link in a framed form, and a line break in a textarea. All four failed against the first version of the check; seventy-two guard assertions now. One unit assertion covers the textarea, and the frame assertion now distinguishes a coordinate press. Thirty-four unit assertions.
 - Three unit assertions run `pb` against a stand-in door with a home folder of its own: replies side by side, the token off curl's command line, and one send for a slow call. All three failed against the code they replace, the last by sending the call twice. Thirty-three unit assertions now.
 - Three unit assertions cover closing one tab: a refusal kept and reported, no tab named, a tab already gone. The first two failed against the code they replace. Thirty unit assertions now.
