@@ -47,6 +47,7 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 <input type="file" name="upload">
 <p><a href="/file.csv" download="file.csv">Save the file</a></p>
 <a href="/thanks.html" class="tiny">x</a>
+<p><a id="to-thanks" href="/thanks.html" style="display:inline-block;padding:8px 12px">go to thanks</a></p>
 <img src="/file.csv" width="10" height="10">
 <div id="target">click me</div>
 <button onclick="fetch('/api/orders').then(r=>r.json()).then(d=>{document.title='got '+(d.ok?'ok':'no')}).catch(()=>{document.title='fetch failed'})">Load orders</button>
@@ -184,9 +185,25 @@ r = await call('pi_navigate', { url: 'file:///etc/hosts' });
 check('file:// navigation: refused', r.isError && r.raw.refused === 'navigate', r.text);
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
-await call('pi_navigate', { url: base + '?h1=1' });
-await call('pi_click', { selector: 'a[href="/thanks.html"]' });
-await new Promise((res) => setTimeout(res, 500));
+// the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
+// this assertion fail about one run in two, so the test now waits for the url it clicked to
+const hTab = (await call('pi_navigate', { url: base + '?h1=1' })).raw.tabId;
+await new Promise((res) => setTimeout(res, 300));
+// the tab the click is sent to and the tab history is read from must be the same one,
+// said explicitly rather than inferred from what was used last
+const clicksToThanks = async () => {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await call('pi_click', { selector: '#to-thanks', tabId: hTab });
+    for (let i = 0; i < 12; i++) {
+      const t = ((await call('pi_tabs')).raw.tabs || []).find((x) => x.id === hTab);
+      if (t && /thanks\.html/.test(t.url || '')) return true;
+      await new Promise((res) => setTimeout(res, 150));
+    }
+  }
+  return false;
+};
+const arrivedOnThanks = await clicksToThanks();
+check('the link click navigates before history is asked', arrivedOnThanks, 'the tab did not reach thanks.html after two clicks');
 r = await call('pi_history', { direction: 'back' });
 check('history: back reaches the previous entry', r.raw.ok === true && r.raw.index === 0, r.text);
 r = await call('pi_history', { direction: 'forward' });
@@ -220,10 +237,10 @@ check('find on an empty document says so', r.raw.emptyDocument === true, r.text)
 // 10e: a redirect counts as arrival, a replay says so, and a drop with files is screened
 r = await call('pi_navigate', { url: base + 'redirect' });
 check('a redirect resolves complete', r.raw.state === 'complete' && /thanks/.test(r.raw.url || ''), r.text);
-r = await call('pi_click', { selector: 'a[href="/thanks.html"]', idempotencyKey: 'rep1' });
+r = await call('pi_click', { selector: '#to-thanks', idempotencyKey: 'rep1' });
 const first = r.text;
 await call('pi_history', { direction: 'back' }).catch(() => {});
-r = await call('pi_click', { selector: 'a[href="/thanks.html"]', idempotencyKey: 'rep1' });
+r = await call('pi_click', { selector: '#to-thanks', idempotencyKey: 'rep1' });
 check('a replay is labelled', r.raw.replayed === true, JSON.stringify({ first: first.slice(0, 40), second: r.text.slice(0, 60) }));
 r = await call('pi_pointer', { action: 'drop', files: ['/etc/hosts'], x: 10, y: 10, confirm: true });
 check('a drop carrying a system file: refused', r.isError && r.raw.refused === 'upload', r.text);
@@ -234,7 +251,7 @@ check('the watcher refuses a local file', r.isError && r.raw.refused === 'naviga
 
 await call('pi_navigate', { url: base + '?diff=1' });
 await call('pi_snapshot', { name: 'proof' });
-await call('pi_click', { selector: 'a[href="/thanks.html"]' });
+await call('pi_click', { selector: '#to-thanks' });
 await new Promise((res) => setTimeout(res, 500));
 r = await call('pi_diff', { name: 'proof' });
 check('a diff across pages is refused', r.isError && r.raw.refused === 'diff', r.text);
