@@ -10,40 +10,67 @@ const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8')
 
 const tools = [...server.matchAll(/\{ name: '(pi_[a-z_]+)'/g)].map((m) => m[1]);
 const mapped = [...server.matchAll(/(pi_[a-z_]+): '\w+'/g)].map((m) => m[1]);
-const handled = [...server.matchAll(/'(pi_[a-z_]+)'/g)].map((m) => m[1]);
-const localBlock = server.split('HANDLED_HERE = [')[1].split(']')[0];
+const localBlock = (server.split('HANDLED_HERE = [')[1] ?? '').split(']')[0];
 const local = [...localBlock.matchAll(/'(pi_[a-z_]+)'/g)].map((m) => m[1]);
 const commands = [...server.matchAll(/(?:pi_[a-z_]+): '(\w+)'/g)].map((m) => m[1]);
 const cases = new Set([...ext.matchAll(/case '(\w+)':/g)].map((m) => m[1]));
 
 const results = [];
-const check = (name, ok, detail) => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`); };
-
-check('every advertised tool is mapped or handled locally',
-  tools.every((t) => mapped.includes(t) || local.includes(t)),
-  JSON.stringify(tools.filter((t) => !mapped.includes(t) && !local.includes(t))));
-
-check('every mapping has a case in the dispatcher',
-  commands.every((c) => cases.has(c)),
-  JSON.stringify(commands.filter((c) => !cases.has(c))));
-
-check('no command is mapped twice',
-  new Set(mapped).size === mapped.length, mapped.join(','));
-
-// `type` is the command name on the wire; an argument of that name would overwrite it
-const schemas = server.split('const TOOLS = [')[1].split('\n];')[0];
-check('no tool takes an argument named type',
-  !/[,\s{]type: \{/.test(schemas.split('const COMMAND')[0].replace(/type: 'object'/g, '')),
-  'an argument called type would clobber the command name');
+const check = (name, ok, detail, note) => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${note ? '  [' + note + ']' : ''}${ok ? '' : '  -> ' + detail}`); };
 
 // only the generated block counts: behaviour tables elsewhere in the README also name
 // tools, and harvesting those let a ghost row hide among them
 const block = readme.slice(readme.indexOf('<!-- tools:start -->'), readme.indexOf('<!-- tools:end -->'));
 const advertised = [...block.matchAll(/^\| `(pi_[a-z_]+)`/gm)].map((m) => m[1]);
+
+// A harvest that comes back empty satisfies every assertion written over it: `[].every(...)`
+// is true, `new Set([]).size === 0` is true, and `.filter(...)` over nothing is empty. A tool
+// declaration rewritten to double quotes, or an identifier renamed, would therefore disarm
+// this suite while it printed PASS. So each check folds its own non-empty precondition into
+// `ok`, and a zero names the empty harvest instead of printing an empty list.
+const emptied = (entries) => entries.filter(([, count]) => count === 0).map(([label]) => `${label} harvest came back empty`);
+
+const sizes = [['tools', tools.length], ['mappings', mapped.length], ['commands', commands.length],
+  ['dispatcher cases', cases.size], ['local handlers', local.length], ['README tool rows', advertised.length]];
+const sizeText = sizes.map(([label, n]) => `${label} ${n}`).join(', ');
+check('the harvest found tools, mappings, commands and dispatcher cases',
+  sizes.every(([, n]) => n > 0),
+  `${sizes.filter(([, n]) => n === 0).map(([label]) => label).join(', ')} came back empty; harvested ${sizeText}`,
+  sizeText);
+
+const unmapped = tools.filter((t) => !mapped.includes(t) && !local.includes(t));
+const unmappedHarvest = emptied([['advertised tool', tools.length], ['mapping', mapped.length], ['local-handler', local.length]]);
+check('every advertised tool is mapped or handled locally',
+  unmappedHarvest.length === 0 && unmapped.length === 0,
+  unmappedHarvest.length ? unmappedHarvest.join('; ') : JSON.stringify(unmapped));
+
+const uncased = commands.filter((c) => !cases.has(c));
+const uncasedHarvest = emptied([['command', commands.length], ['dispatcher case', cases.size]]);
+check('every mapping has a case in the dispatcher',
+  uncasedHarvest.length === 0 && uncased.length === 0,
+  uncasedHarvest.length ? uncasedHarvest.join('; ') : JSON.stringify(uncased));
+
+const duplicates = [...new Set(mapped.filter((m, i) => mapped.indexOf(m) !== i))];
+const twiceHarvest = emptied([['mapping', mapped.length]]);
+check('no command is mapped twice',
+  twiceHarvest.length === 0 && duplicates.length === 0,
+  twiceHarvest.length ? twiceHarvest.join('; ') : `duplicate mappings: ${duplicates.join(',')}`);
+
+// `type` is the command name on the wire; an argument of that name would overwrite it
+const schemas = (server.split('const TOOLS = [')[1] ?? '').split('\n];')[0];
+const typeFaults = [];
+if (!/\{ name: 'pi_/.test(schemas)) typeFaults.push('the schema block harvest found no tool declaration');
+else if (/[,\s{]type: \{/.test(schemas.split('const COMMAND')[0].replace(/type: 'object'/g, ''))) {
+  typeFaults.push('an argument called type would clobber the command name');
+}
+check('no tool takes an argument named type', typeFaults.length === 0, typeFaults.join('; '));
+
 const missing = tools.filter((t) => !advertised.includes(t));
 const extra = [...new Set(advertised)].filter((t) => !tools.includes(t));
-check('the README table lists every tool and no ghost', missing.length === 0 && extra.length === 0,
-  `missing ${JSON.stringify(missing)} extra ${JSON.stringify(extra)}`);
+const readmeHarvest = emptied([['advertised tool', tools.length], ['README tool row', advertised.length]]);
+check('the README table lists every tool and no ghost',
+  readmeHarvest.length === 0 && missing.length === 0 && extra.length === 0,
+  readmeHarvest.length ? readmeHarvest.join('; ') : `missing ${JSON.stringify(missing)} extra ${JSON.stringify(extra)}`);
 
 import { execFileSync } from 'node:child_process';
 try {
