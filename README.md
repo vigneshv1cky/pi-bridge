@@ -285,6 +285,15 @@ The list of tabs the bridge opened is mirrored to **durable** storage, not sessi
 
 The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and about 5 ms on a large one. Watching and recording cost nothing measurable on the request path.
 
+## Listing
+
+[![Pi Bridge on Glama](https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge/badges/score.svg)](https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge)
+
+The server is listed in the Glama registry, where you can browse its 56 tools, read the source tab,
+check the quality score, and try it in the online MCP Inspector before installing anything:
+
+https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge
+
 ## Benchmark
 
 `npm run bench` drives a fixed local page through the HTTP door and writes a dated result file.
