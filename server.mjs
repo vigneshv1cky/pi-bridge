@@ -515,7 +515,9 @@ try { fs.mkdirSync(path.join(os.homedir(), '.pi-bridge', 'uploads'), { recursive
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 function stamp() {
   try {
-    const commit = execSync('git rev-parse --short HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
+    // the extension's own tree, not the whole commit: a change to tests or docs does not make
+    // the loaded worker stale, and only the extension's files decide that
+    const commit = execSync('git rev-parse --short HEAD:extension', { cwd: ROOT, encoding: 'utf8' }).trim();
     const dirty = execSync('git status --porcelain -- extension', { cwd: ROOT, encoding: 'utf8' })
       .split('\n').map((l) => l.trim()).filter(Boolean)
       .some((l) => !l.endsWith('extension/lib/build.json'));
