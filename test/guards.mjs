@@ -65,6 +65,13 @@ const frame = `<!doctype html><html><body>
 <form method="get" action="/thanks.html"><input name="f"><input type="submit" value="Frame submit"></form>
 </body></html>`;
 
+// the alert is the first statement, so the fetch on the next line cannot run until the dialog
+// has been dismissed: the page's only request waits behind a prompt
+const dialogPage = `<!doctype html><html><head><meta charset="utf-8"><title>dialog first</title></head><body>
+<h1>dialog before fetch</h1>
+<script>alert('dialog before fetch'); fetch('/api/orders').then(r => r.json()).then(d => { document.title = 'got ' + (d.ok ? 'ok' : 'no'); });</script>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/' ) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page); }
@@ -75,6 +82,7 @@ const server = http.createServer((req, res) => {
   if (url === '/redirect') { res.writeHead(302, { location: '/thanks.html' }); return res.end(); }
   if (url === '/json') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+  if (url === '/dialog-fetch.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(dialogPage); }
   res.writeHead(404).end('no');
 });
 
@@ -350,6 +358,24 @@ const scanned = await call('pi_text', { limit: 200 });
 check('scanned text reports the page address', typeof scanned.raw.url === 'string' && scanned.raw.url.includes('127.0.0.1:8931'), scanned.text.slice(0, 80));
 const framedText = await call('pi_text', { frames: true, limit: 400 });
 check('framed text reports the page address', typeof framedText.raw.url === 'string' && framedText.raw.url.includes('127.0.0.1:8931'), JSON.stringify(framedText.raw.url));
+
+// 10i2: the json catcher answers the page it reads. The command used to attach the debugger
+// itself, so page setup never ran, nothing answered the alert, and the load never reached the
+// fetch: the call ended at the 45 s deadline with no body and no dialog. The alert entry is
+// the part that proves the page domain is on and the dialog was answered, not just that a
+// request happened to be caught.
+const djStart = Date.now();
+const dj = await call('pi_json', { url: base + 'dialog-fetch.html', filter: 'api/orders', settle: 2000 });
+const djElapsed = Date.now() - djStart;
+const djMeta = dj.raw && typeof dj.raw === 'object' ? dj.raw : {};
+const djBodies = djMeta.bodies || [];
+const djFirst = djBodies[0] || {};
+const djAlerts = (((await call('pi_dialogs', {})).raw.dialogs) || [])
+  .filter((d) => d.tabId === djMeta.tabId && d.kind === 'alert');
+check('a dialog raised before a fetch is answered, and the fetch is still caught',
+  !dj.isError && djBodies.length > 0 && !!djFirst.json && djFirst.json.ok === true && djAlerts.length > 0,
+  JSON.stringify({ error: dj.isError, kept: djMeta.kept, caught: djMeta.caught, alert: djAlerts.length,
+    tabId: djMeta.tabId, ms: djElapsed, reply: dj.isError ? dj.text.slice(0, 120) : undefined }));
 
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });
