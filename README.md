@@ -263,7 +263,7 @@ Two honest notes: the timeout is enforced by the browser, so a blocking loop is 
 
 The bridge creates one window with focus off and never touches a tab it did not open. `pi_inventory` is read-only and lists every window and tab, including the owner's. `pi_close_all` closes Pi's tabs and window. `pi_close_stray` closes a window only when every tab in it is in the tab record **and** in a Pi group; `pi_close_window` closes one only when its tabs are exactly the urls given.
 
-The list of tabs the bridge opened is mirrored to session storage, so a reload no longer orphans its own tabs. A window older than the record can still be closed by naming its urls.
+The list of tabs the bridge opened is mirrored to **durable** storage, not session: a reload clears session storage, and a cleared record is how `close_all` stopped recognising its own tabs on 2026-12-09. A window older than the record can still be closed by naming its urls.
 
 ## Measured cost
 
