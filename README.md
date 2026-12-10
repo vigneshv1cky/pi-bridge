@@ -2,7 +2,7 @@
 
 A Chrome extension and an MCP server that let an agent drive a browser in a window of its own. It never touches the owner's tabs, and it refuses the actions that can cost something without an explicit yes.
 
-**55 tools.** Everything measured below was taken on this machine on 2026-12-09, and the sections that record a bug carry the date it was found.
+**56 tools.** Everything measured below was taken on this machine on 2026-12-09, and the sections that record a bug carry the date it was found.
 
 ## How it fits together
 
@@ -254,7 +254,7 @@ Two honest notes: the timeout is enforced by the browser, so a blocking loop is 
 | `pi_sweep` | renders at several widths and reports sideways scrolling and each element overflowing its box, by how many pixels |
 | `pi_annotate` | a screenshot with a labelled box around each match, removed afterwards |
 | `pi_css` | a rule injected into the running page, with the values the browser applied; `clear` removes them |
-| `pi_handoff` | raises Pi's window for a sign-in needing a person, waits for the page to leave its sign-in state, then puts the window back. A page that cannot be read — closed tab, crashed renderer — is reported as unreadable, never as a finished sign-in |
+| `pi_handoff` | waits for a sign-in needing a person — until the page leaves its sign-in state, shows a given text, or a selector appears — and takes nothing: no window raise, no focus, no confirmation. A page that cannot be read — closed tab, crashed renderer — is reported as unreadable, never as a finished sign-in. The owner brings Pi's window forward himself |
 | `pi_history` | back and forward through the tab's own history, which keeps a filled form's state |
 
 **Frames are clicked for real.** The position of a frame inside the page is the sum of its `iframe` element's rectangle up the tree, and the parent can read that rectangle even when the framed document is cross-origin. A control inside a frame is therefore clicked at page coordinates with a trusted event, and the click is verified against the frame's own text. The frame is asked whether its control submits, so a plain button needs no ceremony and a submit still needs the yes. If the offset cannot be resolved, the click falls back to one made inside the frame and reports `trusted: false`.
@@ -291,7 +291,7 @@ npm test
 
 Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
 
-- **`test/guards.mjs` — 52 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, interception, the audit, the HAR, redirects, replays, history, the handoff refusal, and that the run leaves no window behind.
+- **`test/guards.mjs` — 56 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, a covered control refused as intercepted, interception, the audit, the HAR, redirects, replays, history, a handoff that waits without confirming, the picture's mapping, and that the run leaves neither a window nor a changed focus set behind.
 - **`test/unit.mjs` — 6 assertions**, no browser and no bridge: the rules that must hold whatever Chrome does, starting with the tab record — a tab that refuses to close stays in it, is not unmarked, and the refused set says so. This is how the branch that used to be untestable ("a browser that misbehaves on demand") is now covered: the loop is a pure function in `extension/lib/closeTabs.js`, tested with a remover that throws.
 - **`test/parity.mjs` — 6 assertions**, no browser needed: every advertised tool resolves to a mapping or a local handler, every mapping has a case in the dispatcher, no command is mapped twice, no tool takes an argument named `type`, the README table lists every tool and no ghost, and the generated table matches the source byte for byte.
 
@@ -326,7 +326,6 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 - One recording at a time, one watcher at a time — they are single values in the extension, so a second request is refused rather than keyed by tab.
 - The body mirror keeps fifty entries; a very long session still loses the oldest.
 - A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
-- The window `pi_close_all` keeps for a refused tab is not closable by `pi_reset`; the fix is written and parked rather than shipped (2026-12-09).
 - A tab that refuses to close has no assertion: making one refuse on demand needs a browser that behaves differently from this one. What that costs was found the hard way on 2026-12-09 — `pi_close_all` used to clear its tab record wholesale, so the survivors became unprovable and a window of them was unclosable by any tool. A failed tab now stays in the record, is reported in `refused`, and the closed count excludes it.
 
 ## Behaviour worth knowing
