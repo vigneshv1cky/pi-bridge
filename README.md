@@ -2,7 +2,7 @@
 
 A Chrome extension and an MCP server that let an agent drive a browser in a window of its own. It creates, activates and closes only inside that window, and closes anything outside it only when force and confirm arrive together; it refuses the actions that can cost something without an explicit yes. The promise covers those three, not every interaction: a call that picks the tab itself stays inside Pi's window and Pi's record, while a tool handed a tab id acts on that tab, the owner's included.
 
-**56 tools.** Everything measured below was taken on this machine — the interaction and security figures on 2026-12-09, the benchmark on 2026-12-10 — and the sections that record a bug carry the date it was found.
+**56 tools.** Everything measured below was taken on this machine — the interaction, security and hand-timed latency figures on 2026-12-09, the benchmark on 2026-12-10 — and the sections that record a bug carry the date it was found.
 
 ## How it fits together
 
@@ -43,9 +43,11 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 <!-- generated from server.mjs by docs.mjs; do not edit by hand -->
 **56 tools.**
 
+_Rows are abridged to their first 150 characters and can stop mid-word; the full description of each tool is the one the server itself publishes._
+
 | Tool | What it does |
 |---|---|
-| `pi_navigate` | Open a URL in its own window without taking focus. Reuses an idle tab when one is free, and asking for the same page twice costs 1.4 ms, measured. |
+| `pi_navigate` | Open a URL in its own window without taking focus. Reuses an idle tab when one is free, though what that reuse saves is unmeasured: the benchmark navi |
 | `pi_status` | Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a  |
 | `pi_json` | Catch the JSON a page fetches for itself. Usually cleaner than scraping markup: fields arrive labelled and layout changes do not break it. |
 | `pi_collect` | Walk a paginated list: extract rows, click the next control, repeat until it disappears. Returns every row it saw. |
@@ -67,7 +69,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_reset` | Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups. |
 | `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
-| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. About 1.2 times faster than asking one at a time in the benchmar |
+| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Four pages in 137 ms against 166 ms for four serial navigate-and |
 | `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
 | `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
 | `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
@@ -273,13 +275,15 @@ The list of tabs the bridge opened is mirrored to **durable** storage, not sessi
 | Text, ordinary page | 2.0 ms |
 | Extract, computed styles, find | ~2 ms |
 | Click by selector | 5.4 ms |
-| Same URL already open | 1.4 ms |
+| Same URL already open | not measured |
 | New local URL | 35–125 ms (the page's own load) |
-| Four pages at once | 218 ms |
+| Four pages at once | 136.8 ms |
 | Pointer move or click | 16 ms — the renderer acknowledges on the next frame |
 | Sweep of three widths | 1.2 s |
 | Watch a page, load and settle | 481 ms |
 | Record two seconds, then stop | 2.0 s total, stop 3 ms |
+
+The four-page figure comes from the committed run below: 136.8 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-10. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-10. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
 
 The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and about 5 ms on a large one. Watching and recording cost nothing measurable on the request path.
 
@@ -287,10 +291,7 @@ The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and abou
 
 [![Pi Bridge on Glama](https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge/badges/score.svg)](https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge)
 
-The server is listed in the Glama registry. The page carries a snapshot of the tools, a schema tab, a
-source tab and a quality score; that snapshot trails this repository, so the tool table in this
-README, generated from the source, is authoritative for the list. There is no online inspection to
-try: the server is a local stdio process, not a URL the registry could reach.
+The server is listed in the Glama registry. The page carries the listing, a snapshot of the tools, a link to the source and a maintenance grade: the badge reads *maintenance rated C*, with quality ungraded. The schema tab reports no tools until the server has been inspected, and the snapshot of tools trails this repository, so the tool table in this README, generated from the source, is authoritative for the list. There is no online inspection to try: the server is a local stdio process, not a URL the registry could reach.
 
 https://glama.ai/mcp/servers/vigneshv1cky/pi-bridge
 

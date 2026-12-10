@@ -14,6 +14,8 @@ const lines = [
   `<!-- generated from server.mjs by docs.mjs; do not edit by hand -->`,
   `**${tools.length} tools.**`,
   '',
+  '_Rows are abridged to their first 150 characters and can stop mid-word; the full description of each tool is the one the server itself publishes._',
+  '',
   '| Tool | What it does |',
   '|---|---|',
   ...tools.map((t) => `| \`${t.name}\` | ${t.desc.replace(/\|/g, '\\|').slice(0, 150)} |`),

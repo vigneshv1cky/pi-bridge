@@ -140,7 +140,7 @@ function send(command, deadline) {
 }
 
 const TOOLS = [
-  { name: 'pi_navigate', description: 'Open a URL in its own window without taking focus. Reuses an idle tab when one is free, and asking for the same page twice costs 1.4 ms, measured.',
+  { name: 'pi_navigate', description: 'Open a URL in its own window without taking focus. Reuses an idle tab when one is free, though what that reuse saves is unmeasured: the benchmark navigates to a distinct URL every time, so the shortcut is never timed.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' },
       wait: { type: 'string', enum: ['loading', 'interactive', 'complete'], description: 'loading returns as soon as the request is committed, which is enough for reading text' } }, required: ['url'] } },
   { name: 'pi_status', description: 'Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a site for an empty result.',
@@ -227,7 +227,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {
       selector: { type: 'string' }, text: { type: 'string' },
       timeout: { type: 'number' }, tabId: { type: 'number' } } } },
-  { name: 'pi_read_many', description: 'Open several URLs at once, each in its own inactive tab, and return the text of each. About 1.2 times faster than asking one at a time in the benchmark: 137 ms for four pages against 41 ms for a single navigate-and-read.',
+  { name: 'pi_read_many', description: 'Open several URLs at once, each in its own inactive tab, and return the text of each. Four pages in 137 ms against 166 ms for four serial navigate-and-reads: about 1.2 times faster.',
     inputSchema: { type: 'object', properties: {
       urls: { type: 'array', items: { type: 'string' } },
       wait: { type: 'string', enum: ['loading', 'interactive', 'complete'] },
