@@ -1,6 +1,7 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
 import { createTabRecord, closeList } from '../extension/lib/tabRecord.js';
+import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 
 const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`); };
@@ -116,6 +117,47 @@ const slowStore = (initial) => {
   const { close } = closeList({ tracked: [], groupTabs: [44, 45], keeperTabId: 45,
     tabs: [{ id: 44, windowId: 100, groupId: 9 }, { id: 45, windowId: 100, groupId: 9 }], agentWindow: 100, piGroupId: 9 });
   check('close-all closes Pi\'s group and never the keeper', close.includes(44) && !close.includes(45), JSON.stringify(close));
+}
+
+// ---- one answer to "does this press submit?" -----------------------------------
+{
+  const unanswered = [null, undefined, {}, { submits: 'yes' }].map((p) => submitRefusal(p));
+  check('a check that did not answer is a refusal, not a no',
+    unanswered.every((x) => x && x.refused === 'submit' && x.unverified === true), JSON.stringify(unanswered));
+}
+{
+  const submit = submitRefusal({ found: true, submits: true, inForm: true, inFrame: false, label: 'Place order' });
+  const frame = submitRefusal({ found: true, submits: false, inForm: false, inFrame: true, label: '' });
+  const plain = submitRefusal({ found: true, submits: false, inForm: true, inFrame: false, label: 'Show more' });
+  const nothing = submitRefusal({ found: false, submits: false, inForm: false, inFrame: false, label: '' });
+  check('a submit or a frame is refused; a plain control or an empty point is not',
+    !!submit && submit.refused === 'submit' && !!frame && frame.refused === 'submit' && plain === null && nothing === null,
+    JSON.stringify({ submit, frame, plain, nothing }));
+}
+{
+  const kinds = {
+    typedReturn: submittingKey({ typing: true, text: 'x\r' }),
+    typedNewline: submittingKey({ typing: true, text: 'a\nb' }),
+    returnOnAnotherKey: submittingKey({ typing: false, key: 'a', text: '\r' }),
+    enter: submittingKey({ typing: false, key: 'Enter' }),
+    spaceByName: submittingKey({ typing: false, key: 'Space' }),
+    plainText: submittingKey({ typing: true, text: 'hello world' }),
+    tab: submittingKey({ typing: false, key: 'Tab' }),
+  };
+  check('a carriage return or line feed counts as Enter wherever it travels; plain text and Tab do not',
+    kinds.typedReturn === 'enter' && kinds.typedNewline === 'enter' && kinds.returnOnAnotherKey === 'enter'
+      && kinds.enter === 'enter' && kinds.spaceByName === 'space' && kinds.plainText === null && kinds.tab === null,
+    JSON.stringify(kinds));
+}
+{
+  const inForm = keyRefusal({ kind: 'enter', typing: true, probe: { submits: false, inForm: true } });
+  const onSubmit = keyRefusal({ kind: 'space', probe: { submits: true, inForm: true } });
+  const lost = keyRefusal({ kind: 'enter', probe: null });
+  const clicked = keyRefusal({ kind: 'enter', probe: null, clickedInForm: true });
+  const outside = keyRefusal({ kind: 'enter', probe: { submits: false, inForm: false } });
+  check('a submit key is refused in a form, on a submit control, or when the caret cannot be found',
+    !!inForm && !!onSubmit && !!lost && lost.unverified === true && !!clicked && outside === null,
+    JSON.stringify({ inForm, onSubmit, lost, clicked, outside }));
 }
 
 const failed = results.filter((r) => !r).length;

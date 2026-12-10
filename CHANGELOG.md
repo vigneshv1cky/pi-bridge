@@ -4,13 +4,20 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Ten commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Eleven commits after the `v0.2.0` tag. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Tab ownership
 - The tab record is discarded when Chrome starts. It lives in durable storage so that an extension reload cannot lose it, but durable storage outlives the browser as well, and Chrome numbers tabs afresh in every session: a record from the previous session survived a restart, and the first close-all after it could close whichever of the owner's tabs had been given a recorded number. An extension reload or update still keeps the record.
 - Close-all closes a recorded tab only while it sits in Pi's window or Pi's group; one anywhere else is left open and reported as spared. When the tabs cannot be listed, nothing is closed.
 - A call that names no tab uses one of Pi's, or opens a blank one. It used to take the first tab in Pi's window whoever owned it: the guard suite's first watch assertion failed with "Cannot access a chrome:// URL" at the committed head while Pi's window held such a page outside the record.
 - The record is read once and shared by every caller, and a tab closed while it is being read does not come back from storage.
+
+Submissions
+- One check decides whether a press submits a form, in `extension/lib/submitGate.js`, and every path that presses asks it. The seven copies it replaces looked only at the matched element or the innermost element under the point, so a submit button whose label sits in an inner element was pressed without confirmation by coordinate, by role and name and by a selector naming the label; three of them treated a check that failed as a pass; and a carriage return typed as text, trusted typing's focusing click, the pagination walk and the accessibility-tree fallback had no check at all. Before this change each of those seven routes pressed the guard suite's submit button without a yes.
+- A check that cannot answer refuses, reported as `unverified`. A wheel no longer asks, since it presses nothing.
+- A label click whose match has no box on screen says so. Its fallback ran the label as a CSS selector, which is never valid, and reported a press that did not happen.
+- The frame search of a label click lowercases the label as every other search does. It compared a lowercased page label with the label as typed, so a label with a capital letter never matched there.
+- The pagination walk, key presses and pointer actions list `confirm` in their schemas; all three already asked for it in their refusals.
 
 Tools
 - The JSON catcher attaches through the shared helper. It used to attach the debugger itself, so page setup never ran and a page that raised a dialog before its fetch was never answered: measured on one such page, the call ended at the 45 s deadline with no body and no dialog recorded, and now returns the body in 2.1 s with the alert logged as dismissed.
@@ -19,7 +26,8 @@ Tools
 - Two declarations nothing called, the activation option three call sites passed to a helper that never read it, and the stale `extension/lib/build.json` are gone. The comment above the helper now describes what it does.
 
 Tests
-- Eight unit assertions cover the record and close-all's list, fourteen in all. Five of them failed against the code they replace.
+- Eight unit assertions cover the record and close-all's list. Five of them failed against the code they replace.
+- Eight guard assertions on a page whose submit button carries its label in an inner element, with a form inside a shadow root that only the accessibility tree reaches: seven refusals, all of which failed against the code they replace, and a plain button with an inner label that must still click. Sixty-eight assertions now. Four unit assertions cover the check's decisions, eighteen in all.
 - The README's benchmark table is compared with the newest committed run, row for row, along with both four-page figures. The table had been transcribed by hand and disagreed with its own result file in all nine rows.
 - Every parity check fails when its harvest is empty. Five of them passed over nothing, so a renamed marker or a changed quote style disarmed the suite while it printed passes, and the six harvest sizes are now printed on every run.
 - The guard suite serves a page that alerts before it fetches and requires three things of one call: no error, the JSON body caught, and an alert of that kind recorded against the tab the call opened. The third cannot pass by accident.

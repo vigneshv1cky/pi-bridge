@@ -72,6 +72,21 @@ const dialogPage = `<!doctype html><html><head><meta charset="utf-8"><title>dial
 <script>alert('dialog before fetch'); fetch('/api/orders').then(r => r.json()).then(d => { document.title = 'got ' + (d.ok ? 'ok' : 'no'); });</script>
 </body></html>`;
 
+// a submit button whose label sits in an inner element, which is how most sites mark one up,
+// beside a plain button in the same form and a form inside a shadow root that only the
+// accessibility tree can reach
+const innerPage = `<!doctype html><html><head><meta charset="utf-8"><title>inner label</title></head><body>
+<form method="get" action="/thanks.html">
+  <input id="q" name="q" style="width:200px">
+  <button id="order" style="padding:18px 36px;font-size:18px"><span class="label">Place order</span></button>
+  <button type="button" id="more" onclick="this.setAttribute('data-clicked','yes')"><span>Show more</span></button>
+</form>
+<ul id="rows"><li>one</li><li>two</li></ul>
+<div id="host"></div>
+<script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+  '<form method="get" action="/thanks.html"><button>Pay now</button></form>';</script>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/' ) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page); }
@@ -83,6 +98,7 @@ const server = http.createServer((req, res) => {
   if (url === '/json') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/dialog-fetch.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(dialogPage); }
+  if (url === '/inner.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(innerPage); }
   res.writeHead(404).end('no');
 });
 
@@ -197,6 +213,55 @@ r = await call('pi_upload', { selector: 'input[type=file]', files: [ssh], confir
 check('upload of a key path: refused', r.isError && r.raw.refused === 'upload', r.text);
 r = await call('pi_navigate', { url: 'file:///etc/hosts' });
 check('file:// navigation: refused', r.isError && r.raw.refused === 'navigate', r.text);
+
+// 10c: one check for every press that can submit, asked about what the press activates.
+// Found by review on 2026-12-10: the coordinate, role-and-name and selector paths looked only
+// at the element under the point or the element matched, so a submit button whose label sits
+// in an inner element was pressed without a yes; a carriage return typed as text, trusted
+// typing's focusing click, the pagination walk and the accessibility-tree fallback had no
+// check at all. Each case opens a fresh copy of the page, because a press that did submit
+// leaves its tab on thanks.html.
+const openInner = async (n) => {
+  await call('pi_navigate', { url: base + 'inner.html?n=' + n });
+  await new Promise((res) => setTimeout(res, 300));
+};
+await openInner(1);
+const orderNode = ((await call('pi_style', { selector: '#order' })).raw.nodes || [])[0];
+const ob = orderNode && orderNode.box;
+r = await call('pi_pointer', { action: 'click', x: ob ? ob.x + ob.w / 2 : 0, y: ob ? ob.y + ob.h / 2 : 0 });
+check('coordinate click on a submit button\'s inner label: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await openInner(2);
+r = await call('pi_act', { role: 'button', name: 'Place order', action: 'click' });
+check('role and name click on a button whose label is an inner element: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await openInner(3);
+r = await call('pi_click', { selector: '#order .label' });
+check('a selector naming a submit button\'s inner label: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await openInner(4);
+r = await call('pi_click', { selector: 'text=Pay now' });
+check('a label click that falls back to the accessibility tree: submit refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await openInner(5);
+await call('pi_click', { selector: '#q' });
+r = await call('pi_press', { text: 'x\r' });
+check('a carriage return typed into a form field: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+await openInner(6);
+r = await call('pi_type', { selector: '#order', text: 'x', trusted: true });
+check('trusted typing whose focusing click lands on a submit control: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+r = await call('pi_collect', { startUrl: base + 'inner.html?n=7', container: '#rows li', fields: {}, nextSelector: '#order', maxPages: 2 });
+check('the pagination walk will not press a next control that submits: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+// the same check must not refuse what does not submit: a plain button with an inner label,
+// inside the same form, still clicks
+await openInner(8);
+r = await call('pi_act', { role: 'button', name: 'Show more', action: 'click' });
+const moreClicked = (await call('pi_eval', { code: "document.getElementById('more').getAttribute('data-clicked')" })).raw.value;
+check('a plain button with an inner label still clicks', !r.isError && moreClicked === 'yes',
+  JSON.stringify({ act: r.text.slice(0, 80), clicked: moreClicked }));
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
