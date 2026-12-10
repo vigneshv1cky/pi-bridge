@@ -252,6 +252,14 @@ await new Promise((res) => setTimeout(res, 400));
 r = await call('pi_read_selection', { app: 'sheets' });
 check('a page with no menu refuses instead of returning a stale clipboard', r.isError && !r.raw.ok, r.text);
 
+// 10i: every text branch reports the page it read
+await call('pi_navigate', { url: base + '?url=1' });
+await new Promise((res) => setTimeout(res, 400));
+const scanned = await call('pi_text', { limit: 200 });
+check('scanned text reports the page address', typeof scanned.raw.url === 'string' && scanned.raw.url.includes('127.0.0.1:8931'), scanned.text.slice(0, 80));
+const framedText = await call('pi_text', { frames: true, limit: 400 });
+check('framed text reports the page address', typeof framedText.raw.url === 'string' && framedText.raw.url.includes('127.0.0.1:8931'), JSON.stringify(framedText.raw.url));
+
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });
 await new Promise((res) => setTimeout(res, 400));

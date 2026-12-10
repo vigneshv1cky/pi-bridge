@@ -1854,7 +1854,9 @@ async function handle(cmd) {
       if (cmd.frames) {
         const parts = await runFrames(id, () => ({ url: location.href, text: document.body ? document.body.innerText : '' }));
         const merged = cleanText(parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`).join('\n\n'));
-        const outFrames = { tabId: id, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true };
+        // the top frame's address belongs on the result, as it does on the other branches
+        const topUrl = (parts.find((x) => x.frame === 0) || parts[0] || {}).result ? (parts.find((x) => x.frame === 0) || parts[0]).result.url : '';
+        const outFrames = { tabId: id, url: topUrl, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true };
         // a frame is a page: it gets the same injection scan the top document gets
         const warns = scanPageText(merged);
         if (warns.length) outFrames.warnings = warns;
@@ -1888,10 +1890,10 @@ async function handle(cmd) {
             if (reason) { seen.add(own); hidden.push({ why: reason, text: own.slice(0, 200) }); }
           });
         }
-        return { visible, hidden: hidden.slice(0, 12) };
-      }).catch(() => ({ visible: '', hidden: [] }));
+        return { url: location.href, visible, hidden: hidden.slice(0, 12) };
+      }).catch(() => ({ url: '', visible: '', hidden: [] }));
       const text = cleanText(page.visible);
-      const out = { tabId: id, text: text.slice(0, cmd.limit || 20000) };
+      const out = { tabId: id, url: page.url, text: text.slice(0, cmd.limit || 20000) };
       if (page.hidden.length) out.hidden = page.hidden;
       const warns = scanPageText(text);
       if (warns.length) out.warnings = warns;
