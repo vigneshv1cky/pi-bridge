@@ -1536,7 +1536,8 @@ async function handle(cmd) {
     }
     case 'handoff': {
       // A sign-in needs a person at a keyboard, and Pi's window is deliberately never in
-      // front. This raises it for as long as the sign-in takes, then puts it back.
+      // front. Nothing here brings it forward: the owner does that, because a raise moved
+      // his screen on 2026-12-09. This waits for the sign-in to finish.
       const id = cmd.tabId || (await lastUsedTab());
       // no confirmation is needed for waiting: nothing is taken from the owner now
       void cmd.confirm;

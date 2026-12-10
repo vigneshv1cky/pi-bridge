@@ -244,7 +244,7 @@ const TOOLS = [
       dir: { type: 'string', description: 'recording folder, when the recording is no longer current' } } } },
   { name: 'pi_intercept', description: 'Make a page fail, slow down or redirect a request it makes: fail returns an error, delay holds it, redirect sends it elsewhere. Applied by url pattern, and cleared with clear. For testing the error path without changing the server.',
     inputSchema: { type: 'object', properties: {
-      pattern: { type: 'string', description: 'regular expression against the url, for example "api/orders"' },
+      pattern: { type: 'string', description: 'glob against the url: everything is literal except *, so "*/api/orders*" matches, and a dot matches only a dot' },
       action: { type: 'string', enum: ['fail', 'delay', 'redirect'] },
       delayMs: { type: 'number', description: 'for delay: how long to hold the request' },
       to: { type: 'string', description: 'for redirect: the url to send it to' },
@@ -273,7 +273,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { selector: { type: 'string' },
       label: { type: 'string', description: 'text on the box, numbered when several match' },
       limit: { type: 'number' }, tabId: { type: 'number' } }, required: ['selector'] } },
-  { name: 'pi_handoff', description: 'Hand Pi\'s window to the owner for a sign-in that needs a password, a code or a captcha: raise the window, wait until the page leaves its sign-in state (or a selector appears, or the text says so), then take the window down again. Requires confirm, because it takes the screen.',
+  { name: 'pi_handoff', description: 'Wait for the owner to finish a sign-in that needs a password, a code or a captcha. It never takes focus and needs no confirmation, because it raises nothing: bring Pi\'s window forward yourself if you cannot see it. Returns when the page leaves its sign-in state, or a selector appears, or the text says so.',
     inputSchema: { type: 'object', properties: {
       until: { type: 'string', enum: ['leave'], description: 'finish when the url and title no longer look like a sign-in' },
       untilText: { type: 'string', description: 'finish when the page shows this text' },

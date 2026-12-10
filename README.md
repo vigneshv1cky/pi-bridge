@@ -77,7 +77,7 @@ The token is generated on first run into `~/.pi-bridge/token` with mode 0600. It
 | `pi_css` | Change styles in the running page, the way a devtools edit would: give a selector and the properties to set, optionally inside a max-width media query |
 | `pi_sweep` | Render the page at several widths and report, for each, whether the document scrolls sideways and which elements overflow their box and by how many pi |
 | `pi_annotate` | Screenshot the page with a labelled box drawn around each element matching a selector, then remove the boxes. Shows which element a report is about, i |
-| `pi_handoff` | Hand Pi's window to the owner for a sign-in that needs a password, a code or a captcha: raise the window, wait until the page leaves its sign-in state |
+| `pi_handoff` | Wait for the owner to finish a sign-in that needs a password, a code or a captcha. It never takes focus and needs no confirmation, because it raises n |
 | `pi_history` | Step back or forward through the tab's own history. Unlike a navigation this keeps the page state a filled form holds, because nothing is reloaded. |
 | `pi_find` | Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose ma |
 | `pi_act` | Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so |
@@ -132,16 +132,16 @@ Actions with consequences are refused unless the call carries `confirm: true`:
 
 **A retry cannot act twice.** Any call may carry `idempotencyKey`; a second call with the same key returns the first reply, marked `replayed` with its age, for five minutes. The journal wraps every tool, including the seven answered inside the server process, where it used to be unreachable.
 
-## One window, and the one tool allowed to raise it
+## One window, never brought forward
 
-Pi owns a single window, created unfocused, and every tab it opens lives in it. Nothing in the ordinary paths activates that window: clicks, typing, navigation, screenshots, recording and tree queries all run without taking focus or reordering your windows.
+Pi owns a single window, created unfocused, and every tab it opens lives in it. **The window is never raised or brought forward.** Three paths do make one of Pi's *tabs* active inside that window — starting a recording, watching a url, and taking a screenshot — because Chrome stops painting a tab that is not active, and two of them read pixels from the visible surface. Measured 2026-12-09: each ran with no window focused, and no window was focused afterwards, so activating a tab inside an unfocused window does not raise Chrome. The distinction matters: a tab is made current within Pi's window; the window is not brought forward and your windows are not reordered.
 
 **Three calls used to break that, and all three are gone** (2026-12-09, each after it moved the owner's screen mid-task):
 
 | Removed | What it did |
 |---|---|
 | `Page.bringToFront` | raised the page's window on every attachment |
-| `chrome.tabs.update({ active: true })` | on macOS, activating a tab raises Chrome over whatever had focus |
+| `chrome.tabs.update({ active: true })` on someone else's window | the raise we were guarding against; Pi now activates tabs only inside its own window, and the measurement above shows that does not shift focus |
 | the handoff's focus calls | `pi_handoff` raised Pi's window by design, and the guard suite ran a real one on every pass |
 
 `pi_handoff` now only **waits** — for the page to stop being a sign-in, for text, or for a selector — and takes nothing: no window raise, no confirmation, because there is nothing to confirm. The owner brings Pi's window forward himself when he chooses to sign in.
@@ -289,7 +289,7 @@ The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and abou
 npm test
 ```
 
-Two suites. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check reads files only and needs neither.
+Three suites, run together by `npm test`. The guard suite needs a running bridge with the door open and `~/.pi-bridge/token` readable; the parity check and the unit check read files only and need neither.
 
 - **`test/guards.mjs` — 59 assertions**, every one discriminating, against a page it serves itself: every door to a click, typing that submits, Enter in a form, uploads and drops, downloads and page-started downloads, a click inside an iframe, a covered control refused as intercepted, interception, the audit, the HAR, redirects, replays, history, a handoff that waits without confirming, the picture's mapping, a character that must not carry Enter, a ⌘ shortcut that must carry its command, history asserted by the pages it moves between rather than by an index a seed entry shifts, and that the run leaves neither a window nor a changed focus set behind.
 - **`test/unit.mjs` — 6 assertions**, no browser and no bridge: the rules that must hold whatever Chrome does, starting with the tab record — a tab that refuses to close stays in it, is not unmarked, and the refused set says so. This is how the branch that used to be untestable ("a browser that misbehaves on demand") is now covered: the loop is a pure function in `extension/lib/closeTabs.js`, tested with a remover that throws.
@@ -336,7 +336,7 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 | The attachment is shared | Chrome throttles a detach followed by an attach to about five seconds, so one attachment per tab is kept for its life and owners release it one at a time |
 | A copy that did not happen is not a read | `pi_read_selection` reads the clipboard before and after the app's Copy; if it is unchanged, the call fails with `clipboardUnchanged` instead of returning whatever the owner had copied. A menu entry without geometry is never clicked |
 | Every re-attachment restores its setup | page events, focus emulation and front-of-window are re-applied when the debugger is re-attached after a dead attachment, so dialogs stay answered and presses keep landing |
-| Dialogs are answered, never shown | a `beforeunload` on a tab the bridge drove is accepted at the protocol level, so navigating away does not raise "leave site?" over the owner's work; an alert, confirm or prompt is dismissed and recorded, and `pi_dialogs` lists them. A reload also blanks Pi's tabs first, because a page holding a `beforeunload` while the worker restarts is what made Chrome ask |
+| Dialogs are answered, never shown | a `beforeunload` on a tab the bridge drove is accepted at the protocol level, so navigating away does not raise "leave site?" over the owner's work; an alert, confirm or prompt is dismissed and recorded, and `pi_dialogs` lists them. Pi's tabs are left as they are when the worker restarts |
 | The extension is reloaded by the owner, not by the watcher | the watcher reports that `extension/` changed and stops there. It used to blank Pi's tabs, reset the window and call `chrome.runtime.reload()`; that reload clears the alarms which would wake the new worker and nothing else starts it, so the bridge went dead and stayed dead until a click on chrome://extensions — and the blanking raised a "leave site?" prompt over the owner's work first. Removed 2026-12-09 |
 | A refused tab keeps its window, and the window stays closable | `close_all` keeps the window when a tab refuses to close, remembers the blank keeper it left there, and `pi_reset` removes that keeper before deciding on the window — without it, every reload left one orphaned Pi window per pass (2026-12-09) |
 | A failed retry clears the session it owned | `ensureAttached` drops its claim on every failure path, and a `retry:false` failure runs the same cleanup as a detach: the tab's owners, watcher and mirror, a lost recording, and the armed chooser with its timer |
