@@ -578,7 +578,9 @@ async function callToolInner(name, args = {}) {
     // the worker reports what it was loaded with; the files on disk are measured now, so an
     // uncommitted edit counts as a different build from the one the worker started from
     const running = remote && remote.build ? remote.build : 'unknown';
-    const now = stamp();
+    // refresh the file too, so a commit made without touching extension/ is still recorded
+    writeStamp();
+    const now = BUILD;
     const stale = connected && running !== 'unknown' && (running !== now.commit || (!!remote.buildDirty !== now.dirty));
     return { content: [{ type: 'text', text: JSON.stringify({
       connected, port: PORT, uptimeSec: Math.round((Date.now() - STARTED) / 1000),

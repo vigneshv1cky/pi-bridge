@@ -295,17 +295,23 @@ check('a page with no menu refuses instead of returning a stale clipboard', r.is
 await call('pi_navigate', { url: base + '?keys=1' });
 await new Promise((res) => setTimeout(res, 400));
 await call('pi_click', { selector: '#keys' });
+// the shortcut is checked on a field nothing has touched yet: the earlier version checked it
+// after several presses and read a selection the presses had changed
+await call('pi_press', { key: 'a', modifiers: ['cmd'] });
+const selLen = await call('pi_eval', { code: "(() => { const e = document.getElementById('keys'); return { len: (e.selectionEnd || 0) - (e.selectionStart || 0), value: e.value.length }; })()", world: 'main', confirm: true });
+check('cmd+A selects the field, not just presses a key',
+  (selLen.raw.value || {}).len >= (selLen.raw.value || {}).value - 1,
+  JSON.stringify(selLen.raw.value));
+
+await call('pi_click', { selector: '#keys' });
 r = await call('pi_press', { text: 'X' });
 const keyState = await call('pi_eval', { code: "({ value: document.getElementById('keys').value, enters: window.__enters })", world: 'main', confirm: true });
 check('a press carrying text sends no Enter first',
   /X/.test(keyState.raw.value.value) && keyState.raw.value.enters === 0,
   JSON.stringify(keyState.raw.value));
-await call('pi_press', { key: 'a', modifiers: ['cmd'] });
 r = await call('pi_press', { text: 'AB12' });
 const longState = await call('pi_eval', { code: "document.getElementById('keys').value", world: 'main', confirm: true });
 check('text longer than three characters is accepted', /AB12/.test(longState.raw.value), JSON.stringify({ value: longState.raw.value, reply: r.text.slice(0, 60) }));
-const selLen = await call('pi_eval', { code: 'String(window.getSelection()).length', world: 'main', confirm: true });
-check('cmd+A selects the field, not just presses a key', selLen.raw.value > 5, String(selLen.raw.value));
 
 // 10k: a click that would land on an overlay says so instead of clicking it
 await call('pi_navigate', { url: base + '?covered=1' });
