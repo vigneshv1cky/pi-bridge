@@ -4,6 +4,10 @@ import { createTabRecord, closeList, closeWindowRefusal } from '../extension/lib
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
+import { watchExtension } from '../stamp.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`); };
@@ -159,6 +163,29 @@ const slowStore = (initial) => {
   const none = deletionOutcome(['1', '2'], []);
   check('a deletion that failed, wholly or in part, is reported as a failure',
     total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
+}
+
+// ---- the extension watcher -------------------------------------------------------
+// The server rewrites the build stamp inside the folder it watches, so a watcher that hears its
+// own write rewrites the stamp again: every 0.4 to 1.3 s on the live server on 2026-12-10.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-watch-'));
+  fs.mkdirSync(path.join(dir, 'lib'));
+  let fired = 0;
+  const watcher = watchExtension(dir, () => { fired++; }, { debounceMs: 50 });
+  await sleep(300);
+  const base = fired;
+  fs.writeFileSync(path.join(dir, 'lib', 'build.js'), 'export const BUILD = {};\n');
+  await sleep(400);
+  const afterStamp = fired - base;
+  fs.writeFileSync(path.join(dir, 'background.js'), '// an edit\n');
+  await sleep(400);
+  const afterEdit = fired - base - afterStamp;
+  watcher.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+  check('the watcher ignores the stamp it writes itself, and still hears an edit', afterStamp === 0 && afterEdit === 1,
+    JSON.stringify({ afterStamp, afterEdit }));
 }
 
 // ---- the retry journal ----------------------------------------------------------

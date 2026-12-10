@@ -16,6 +16,21 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const STAMP_FILE = 'extension/lib/build.js';
+export const EXTENSION_DIR = path.join(ROOT, 'extension');
+
+// Watching the extension folder: a change starts a debounce, after which onChange runs. The stamp
+// is not a change: it lives inside the folder and the server rewrites it with a fresh timestamp
+// whenever the folder changes, so a watcher that heard it rewrote it again, every 0.4 to 1.3 s
+// on the live server until a command happened to be in flight (2026-12-10).
+export function watchExtension(dir, onChange, { debounceMs = 400 } = {}) {
+  let timer;
+  const watcher = fs.watch(dir, { recursive: true }, (_event, file) => {
+    if (file && /(^|[\\/])build\.js(on)?$/.test(String(file))) return;
+    clearTimeout(timer);
+    timer = setTimeout(onChange, debounceMs);
+  });
+  return { close() { clearTimeout(timer); watcher.close(); } };
+}
 
 // a hash of the extension's FILES, not of a commit: committing a change that is already on disk
 // used to flip the comparison to stale even though the worker had loaded exactly that code.

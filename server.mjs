@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { writeStamp as writeBuildStamp } from './stamp.mjs';
+import { writeStamp as writeBuildStamp, watchExtension, EXTENSION_DIR } from './stamp.mjs';
 import { createJournal } from './journal.mjs';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
@@ -914,36 +914,25 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
   door.listen(HTTP_PORT, '127.0.0.1', () => process.stderr.write(`pi-bridge http door on 127.0.0.1:${HTTP_PORT}\n`));
 }
 
-// Watching the extension: a file change reloads it, because Chrome offers no outside
-// way to do that and a manual click per edit is the last friction in the loop.
+// Watching the extension: a change is reported, and the stamp rewritten so the status call can
+// tell a stale worker. The stamp itself is not a change, which is why the watcher lives in
+// stamp.mjs beside it.
 if (process.env.PI_BRIDGE_WATCH !== '0') {
-  import('node:fs').then(({ watch }) => {
-    import('node:path').then(({ dirname, join }) => {
-      import('node:url').then(({ fileURLToPath }) => {
-        const dir = join(dirname(fileURLToPath(import.meta.url)), 'extension');
-        let timer;
-        try {
-          watch(dir, { recursive: true }, (_event, file) => {
-
-            clearTimeout(timer);
-            timer = setTimeout(async () => {
-              if (waiting.size) return;                 // never interrupt a command
-              if (!extension || extension.readyState !== 1) return;
-              // NOT reloading automatically. chrome.runtime.reload() clears the alarms that
-              // would wake the new worker and nothing else starts it, so the bridge died and
-              // stayed dead until the owner clicked reload in chrome://extensions — and the
-              // blanking and reset that came first closed his tabs and raised a "leave site?"
-              // prompt while it did. Say what changed and let him choose the moment.
-              writeStamp();
-              process.stderr.write('extension changed: reload Pi Bridge from chrome://extensions to activate it\n');
-            }, 400);
-          });
-        } catch (e) {
-          process.stderr.write('cannot watch the extension folder: ' + e.message + '\n');
-        }
-      });
+  try {
+    watchExtension(EXTENSION_DIR, () => {
+      if (waiting.size) return;                 // never interrupt a command
+      if (!extension || extension.readyState !== 1) return;
+      // NOT reloading automatically. chrome.runtime.reload() clears the alarms that
+      // would wake the new worker and nothing else starts it, so the bridge died and
+      // stayed dead until the owner clicked reload in chrome://extensions, and the
+      // blanking and reset that came first closed his tabs and raised a "leave site?"
+      // prompt while it did. Say what changed and let him choose the moment.
+      writeStamp();
+      process.stderr.write('extension changed: reload Pi Bridge from chrome://extensions to activate it\n');
     });
-  });
+  } catch (e) {
+    process.stderr.write('cannot watch the extension folder: ' + e.message + '\n');
+  }
 }
 
 // when a client that has actually spoken closes stdin, stop. A daemon started with
