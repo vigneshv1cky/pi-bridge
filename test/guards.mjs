@@ -76,7 +76,9 @@ const base = `http://127.0.0.1:${PORT}/`;
 
 const status = await call('pi_status');
 const windowsBefore = ((await call('pi_inventory')).raw.windows || []).length;
-// a watch left behind by anything earlier would make the watch assertions lie
+// a watch left behind would make the watch assertions lie. The suite deliberately does
+// NOT close all at start: another session may be driving the same bridge, and closing its
+// tabs to give myself a clean window is how one agent ruins another's work
 await call('pi_unwatch');
 if (!status.raw || !status.raw.connected) {
   console.log('the bridge is not connected: start it and load the extension first');
@@ -316,6 +318,7 @@ await call('pi_record_stop', {});
 
 // the suite opens its own tabs, so it closes them: a test run must not leave a window
 const tidy = await call('pi_close_all');
+check('a clean close all is not an error', !tidy.isError && (tidy.raw.refused || []).length === 0, tidy.text.slice(0, 80));
 const left = await call('pi_inventory');
 const tabsAfter = (await call('pi_tabs')).raw.tabs || [];
 check('close all leaves no tab in the record', tabsAfter.length === 0, JSON.stringify(tabsAfter.map((t) => t.url).slice(0, 4)));
