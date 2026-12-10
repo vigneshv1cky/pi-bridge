@@ -314,10 +314,22 @@ await call('pi_click', { selector: '#keys' });
 // the shortcut is checked on a field nothing has touched yet: the earlier version checked it
 // after several presses and read a selection the presses had changed
 await call('pi_press', { key: 'a', modifiers: ['cmd'] });
-const selLen = await call('pi_eval', { code: "(() => { const e = document.getElementById('keys'); return { len: (e.selectionEnd || 0) - (e.selectionStart || 0), value: e.value.length }; })()", world: 'main', confirm: true });
+// the selection is applied in the renderer, and a read straight after the key's reply can
+// land before it. A bounded wait cannot hide a press that never arrived: a dropped press
+// never selects, whatever is waited for. The detail carries how long it took and what held
+// focus, so a failure here says which of the two it was.
+const readSelection = async () => (await call('pi_eval', {
+  code: "(() => { const e = document.getElementById('keys'); return { len: (e.selectionEnd || 0) - (e.selectionStart || 0), value: e.value.length, active: (document.activeElement && (document.activeElement.id || document.activeElement.name)) || (document.activeElement && document.activeElement.tagName) }; })()",
+  world: 'main', confirm: true })).raw.value;
+const selStart = Date.now();
+let selLenRaw = await readSelection();
+while (selLenRaw && selLenRaw.len < selLenRaw.value - 1 && Date.now() - selStart < 600) {
+  await new Promise((res) => setTimeout(res, 75));
+  selLenRaw = await readSelection();
+}
 check('cmd+A selects the field, not just presses a key',
-  (selLen.raw.value || {}).len >= (selLen.raw.value || {}).value - 1,
-  JSON.stringify(selLen.raw.value));
+  (selLenRaw || {}).len >= (selLenRaw || {}).value - 1,
+  JSON.stringify({ ...selLenRaw, waitedMs: Date.now() - selStart }));
 
 await call('pi_click', { selector: '#keys' });
 r = await call('pi_press', { text: 'X' });
@@ -456,6 +468,9 @@ check('the suite leaves no window behind', windowsAfter <= windowsBefore,
   'before ' + windowsBefore + ', after ' + windowsAfter);
 
 const failed = results.filter((x) => !x.ok).length;
+// a run reported only a total, so a single failure in sixty was invisible without re-running
+// the suite with the output captured. The names are always printed when there are any.
+if (failed) console.log(`\nfailed: ${results.filter((x) => !x.ok).map((x) => x.name).join(' | ')}`);
 console.log(`\n${results.length - failed}/${results.length} passed`);
 server.close();
 process.exit(failed ? 1 : 0);
