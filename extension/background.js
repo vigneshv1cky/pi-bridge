@@ -284,10 +284,10 @@ async function idleTab() {
 
 const LOCAL_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
 
-async function tabFor(url) {
+async function tabFor(url, allowLocal) {
   // the same refusal the server makes, in case anything reaches the extension directly
   // a deliberate exception is passed down as allowLocal; anything else is refused here too
-  if (tabFor.allowLocal !== true && LOCAL_SCHEME.test(String(url || '').trim())) throw new Error('that scheme reaches local files or runs script');
+  if (allowLocal !== true && LOCAL_SCHEME.test(String(url || '').trim())) throw new Error('that scheme reaches local files or runs script');
   // make sure the window exists first, so its seed about:blank tab can be used rather than stranded
   const win = await ensureWindow();
   const mine = await chrome.tabs.query({ windowId: win });
@@ -1983,7 +1983,7 @@ async function handle(cmd) {
     }
     case 'collect': {
       // walk pages by clicking the "next" control until it disappears
-      const id = await tabFor(cmd.startUrl);
+      const id = await tabFor(cmd.startUrl, cmd.allowLocal === true);
       const rows = [];
       let pages = 0;
       for (let page = 1; page <= (cmd.maxPages || 5); page++) {
@@ -2059,7 +2059,6 @@ async function handle(cmd) {
       return { results };
     }
     case 'navigate': {
-      tabFor.allowLocal = cmd.allowLocal === true;
       // asking for a page we already have open costs nothing: do not reload it
       const norm = (u) => { try { const p = new URL(u); return p.origin + p.pathname.replace(/\/$/, '') + p.search; } catch { return u; } };
       if (watched && opened.has(watched.tabId)) {
@@ -2084,7 +2083,7 @@ async function handle(cmd) {
           .find((t) => t.id && opened.has(t.id) && norm(t.url || '') === want);
         if (same) { lastUsed.set(same.id, Date.now()); return { tabId: same.id, state: 'reused', title: same.title }; }
       }
-      const id = await tabFor(cmd.url);
+      const id = await tabFor(cmd.url, cmd.allowLocal === true);
       const want = cmd.wait || 'interactive';
       const deadline = cmd.timeout || 15000;
       // the browser says when the tab is done; polling injected script costs a round trip
