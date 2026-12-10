@@ -3,6 +3,7 @@ import { closeTabs } from '../extension/lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
+import { createJournal } from '../journal.mjs';
 
 const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`); };
@@ -158,6 +159,42 @@ const slowStore = (initial) => {
   const none = deletionOutcome(['1', '2'], []);
   check('a deletion that failed, wholly or in part, is reported as a failure',
     total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
+}
+
+// ---- the retry journal ----------------------------------------------------------
+// A key exists so that a retry cannot act twice; a refusal acted on nothing, and a retry that
+// arrives while the first call is still running is the case the key is for.
+const textOf = (reply) => JSON.parse(reply.content[0].text);
+{
+  const journal = createJournal();
+  let runs = 0;
+  const refusal = { content: [{ type: 'text', text: JSON.stringify({ refused: 'upload', fix: 'call again with confirm: true' }) }], isError: true };
+  const dropped = { content: [{ type: 'text', text: JSON.stringify({ dropped: 1 }) }] };
+  await journal.run('pi_pointer|k1', async () => { runs++; return refusal; });
+  const retry = await journal.run('pi_pointer|k1', async () => { runs++; return dropped; });
+  check('a refusal is not replayed: the retry that carries the yes runs',
+    runs === 2 && !textOf(retry).replayed && textOf(retry).dropped === 1, JSON.stringify({ runs, retry: textOf(retry) }));
+}
+{
+  const journal = createJournal();
+  let runs = 0;
+  const clicked = { content: [{ type: 'text', text: JSON.stringify({ clicked: true }) }] };
+  await journal.run('pi_click|k2', async () => { runs++; return clicked; });
+  const again = await journal.run('pi_click|k2', async () => { runs++; return clicked; });
+  check('an action is replayed, not repeated', runs === 1 && textOf(again).replayed === true, JSON.stringify({ runs, again: textOf(again) }));
+}
+{
+  const journal = createJournal();
+  let runs = 0;
+  const releases = [];
+  const slow = async () => { runs++; await new Promise((r) => releases.push(r)); return { content: [{ type: 'text', text: JSON.stringify({ clicked: true }) }] }; };
+  const first = journal.run('pi_click|k3', slow);
+  const second = journal.run('pi_click|k3', slow);
+  while (!releases.length) await settle();
+  await settle();
+  releases.forEach((r) => r());
+  const [, b] = await Promise.all([first, second]);
+  check('two overlapping calls with one key act once', runs === 1 && textOf(b).replayed === true, JSON.stringify({ runs, second: textOf(b) }));
 }
 
 // ---- one answer to "does this press submit?" -----------------------------------

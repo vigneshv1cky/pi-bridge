@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { writeStamp as writeBuildStamp } from './stamp.mjs';
+import { createJournal } from './journal.mjs';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
 // Read from package.json beside this file so the version lives in one place.
@@ -477,28 +478,9 @@ function redactUrl(url) {
 
 // ---- A: a retry must not repeat the action --------------------------------------
 // A dropped socket invites a retry, and nothing downstream can tell a retry from a
-// second intent. A caller that supplies idempotencyKey gets the first reply again.
-const journal = new Map();   // key -> { at, ok, reply }
-
-function safeParse(text) { try { return JSON.parse(text); } catch { return null; } }
-const JOURNAL_MS = 5 * 60 * 1000;
-
-function journalGet(key) {
-  const kept = journal.get(key);
-  if (!kept) return null;
-  if (Date.now() - kept.at > JOURNAL_MS) { journal.delete(key); return null; }
-  return kept.reply;
-}
-
-function journalPut(key, reply) {
-  journal.set(key, { at: Date.now(), ok: !reply.isError, reply });
-  if (journal.size <= 64) return;
-  // a failure is cheaper to lose than the record of an action that already happened
-  const now = Date.now();
-  for (const [k, v] of journal) { if (now - v.at > JOURNAL_MS) { journal.delete(k); return; } }
-  for (const [k, v] of journal) { if (!v.ok) { journal.delete(k); return; } }
-  journal.delete(journal.keys().next().value);
-}
+// second intent. A caller that supplies idempotencyKey gets the first reply again; the rules
+// for refusals and for a retry that overlaps the first call are in journal.mjs
+const journal = createJournal();
 
 // the extension answers ok: true for any command it processed, with the outcome inside.
 // A tool that can refuse must therefore be checked on the inside, not the envelope.
@@ -535,19 +517,7 @@ async function callTool(name, args = {}) {
   // the journal wraps the whole call: seven tools are answered in this process and used to
   // return before it, so a key did nothing for exactly the calls with no side effect
   const key = args.idempotencyKey ? name + '|' + String(args.idempotencyKey) : null;
-  if (key) {
-    const kept = journalGet(key);
-    if (kept) {
-      const age = Date.now() - ((journal.get(key) || {}).at || Date.now());
-      const body = kept.content.map((c) => (c.type === 'text'
-        ? { ...c, text: JSON.stringify({ ...(safeParse(c.text) || { text: c.text }), replayed: true, replayAgeMs: age }) }
-        : { ...c }));
-      return { ...kept, content: body };
-    }
-  }
-  const out = await callToolInner(name, args);
-  if (key) journalPut(key, out);
-  return out;
+  return journal.run(key, () => callToolInner(name, args));
 }
 
 async function callToolInner(name, args = {}) {
