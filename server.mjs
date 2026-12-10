@@ -11,7 +11,10 @@ import { spawnSync, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
-const VERSION = '0.1.0';
+// Read from package.json beside this file so the version lives in one place.
+// A missing package.json throws here, at startup: a server that reports a
+// version it never read is worse than one that refuses to start and says why.
+const VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 // One token per machine, generated on first run and kept out of the repository.
 // A token committed to source is not a secret; this one never leaves ~/.pi-bridge.
 function installToken() {
