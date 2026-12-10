@@ -547,7 +547,9 @@ async function clickNode(target, backendNodeId) {
 async function setUpAttachment(target) {
   // page domain: dialog events. bring to front and focus emulation: presses and keys land.
   await cdp(target, 'Page.enable').catch(() => undefined);
-  await cdp(target, 'Page.bringToFront').catch(() => undefined);
+  // deliberately NOT Page.bringToFront: that call activates the page and can raise Pi's
+  // window in front of whatever the owner is doing. Activating the tab is enough.
+
   await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
   // the rules outlive a detach as entries on the tab, and Fetch is what enforces them, so
   // the domain is switched back on or pi_intercept reports rules that requests walk past
