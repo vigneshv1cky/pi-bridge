@@ -1,7 +1,7 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from '../extension/lib/tabRecord.js';
-import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
+import { submitRefusal, submittingKey, keyRefusal, heldFocus } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
 import { deadAttachment } from '../extension/lib/attachment.js';
@@ -426,6 +426,18 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   check('a submit key is refused in a form, on a submit control, or when the caret cannot be found',
     !!inForm && !!onSubmit && !!lost && lost.unverified === true && !!clicked && outside === null,
     JSON.stringify({ inForm, onSubmit, lost, clicked, outside }));
+}
+{
+  // the caret inside a frame: the frame holding a field or an editor answers for the press
+  const top = { found: true, inFrame: true, tag: 'iframe', editable: false };
+  const idle = { found: true, inFrame: false, tag: 'body', editable: false };
+  const field = { found: true, inFrame: false, tag: 'input', editable: false, submits: false, inForm: true, singleLine: true, hasFocus: true };
+  const editor = { found: true, inFrame: false, tag: 'body', editable: true, hasFocus: true };
+  const stale = { ...field, hasFocus: false };
+  check('with the caret in a frame, the frame holding a field or an editor answers; none, or two that cannot be told apart, is no answer',
+    heldFocus([top, idle, field]) === field && heldFocus([top, editor]) === editor && heldFocus([top, idle]) === null
+      && heldFocus([top, field, stale]) === field && heldFocus([top, stale, { ...stale }]) === null,
+    'a frame was chosen wrongly');
 }
 {
   // implicit submission belongs to single-line fields: in a textarea or an editor a line break is

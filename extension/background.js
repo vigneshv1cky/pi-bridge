@@ -1,7 +1,7 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from './lib/tabRecord.js';
-import { submitProbe, submitRefusal, submittingKey, keyRefusal } from './lib/submitGate.js';
+import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
 import { copyVerdict } from './lib/clipboard.js';
@@ -2329,7 +2329,15 @@ async function handle(cmd) {
         // an inactive tab does not always report focus
         const clickedInForm = lastInForm.get(id) === true;
         // typed text is judged by the field itself, so the field is always asked for it
-        const probe = clickedInForm && !typing ? null : await run(id, submitProbe, [{ by: 'focus' }]).catch(() => null);
+        let probe = clickedInForm && !typing ? null : await run(id, submitProbe, [{ by: 'focus' }]).catch(() => null);
+        // the caret inside a frame: the top document sees only the frame element, so every frame is
+        // asked what holds its caret, and that field decides. Before 2026-12-10 the frame element
+        // answered, it is no field in a form, and Enter went out unchecked
+        if (probe && probe.inFrame) {
+          const frames = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, func: submitProbe,
+            args: [{ by: 'focus' }] }).catch(() => []);
+          probe = heldFocus((frames || []).map((r) => r && r.result));
+        }
         const no = keyRefusal({ kind, typing, probe, clickedInForm });
         if (no) return { tabId: id, ...no };
       }

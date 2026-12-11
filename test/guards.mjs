@@ -62,7 +62,7 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 
 const frame = `<!doctype html><html><body>
 <button onclick="this.textContent='clicked inside'">Inside the frame</button>
-<form method="get" action="/thanks.html"><input name="f"><input type="submit" value="Frame submit"><a href="#forgot" style="display:inline-block;padding:6px">Forgot password?</a></form>
+<form method="get" action="/thanks.html"><input name="f" aria-label="Frame field"><input type="submit" value="Frame submit"><a href="#forgot" style="display:inline-block;padding:6px">Forgot password?</a></form>
 </body></html>`;
 
 // the alert is the first statement, so the fetch on the next line cannot run until the dialog
@@ -315,6 +315,14 @@ const typedBody = (await call('pi_eval', { code: "document.getElementById('body'
 check('a line break typed into a textarea in a form is text, not a submit',
   !r.isError && typeof typedBody === 'string' && typedBody.includes('a') && typedBody.includes('b'),
   JSON.stringify({ press: r.text.slice(0, 80), value: typedBody }));
+
+// Enter in a field inside a frame: the top document sees only the frame element, so the press
+// went out unchecked before 2026-12-10 and the frame's form submitted
+await call('pi_navigate', { url: base + '?frame4=1' });
+await new Promise((res) => setTimeout(res, 400));
+await call('pi_act', { role: 'textbox', name: 'Frame field', action: 'click', confirm: true });
+r = await call('pi_press', { key: 'Enter' });
+check('Enter in a field inside a frame\'s form: refused', r.isError && r.raw.refused === 'submit', r.text);
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made

@@ -31,7 +31,7 @@ export function submitProbe(spec) {
   const judge = (start) => {
     let el = start;
     if (el && el.nodeType !== 1) el = el.parentElement || null;
-    if (!el) return { found: false, submits: false, inForm: false, owned: false, singleLine: false, inFrame: false, label: '', tag: '' };
+    if (!el) return { found: false, submits: false, inForm: false, owned: false, singleLine: false, editable: false, inFrame: false, label: '', tag: '' };
     // a nested document hides what a press inside it reaches; an embedded image, video or PDF does not
     const inFrame = /^(IFRAME|FRAME)$/.test(el.tagName);
     const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
@@ -54,8 +54,8 @@ export function submitProbe(spec) {
     // the one kind of field a typed line break submits; a textarea or an editor takes it as text
     const singleLine = el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|image|file|hidden|range|color)$/i.test(el.type || '');
     const shown = control || el;
-    return { found: true, submits, inForm: !!form || around, owned: !!form, singleLine, inFrame,
-             label: name(shown).slice(0, 48), tag: shown.tagName.toLowerCase() };
+    return { found: true, submits, inForm: !!form || around, owned: !!form, singleLine, editable: el.isContentEditable === true,
+             inFrame, label: name(shown).slice(0, 48), tag: shown.tagName.toLowerCase() };
   };
   let el = null;
   let matched = 0;
@@ -88,6 +88,8 @@ export function submitProbe(spec) {
     matched = el ? 1 : 0;
   }
   const out = { ...judge(el), matched };
+  // which frame holds the caret is told by the document that has focus
+  if (s.by === 'focus') out.hasFocus = document.hasFocus();
   if (s.by === 'point' && s.selector) {
     // the element the caller aimed at is judged too, so a point that answers with something
     // else, or with nothing, cannot turn a submit into a plain press
@@ -104,6 +106,17 @@ export function submitProbe(spec) {
   if (s.confirm !== true && (out.submits || (s.frames === true && out.inFrame))) return { ...out, clicked: false };
   el.click();
   return { ...out, clicked: true };
+}
+
+// Which frame holds the caret, when the top document's focus is a frame element: every frame is
+// asked, and the one whose focus sits on a field, or on an editable body, answers for the press.
+// A frame keeps its focused element after the caret leaves it, so the frame that reports having
+// focus is preferred; none, or several that cannot be told apart, is no answer.
+export function heldFocus(results) {
+  const held = (results || []).filter((p) => p && p.found && !p.inFrame && (!/^(body|html)$/.test(p.tag || '') || p.editable));
+  const focused = held.filter((p) => p.hasFocus === true);
+  if (focused.length === 1) return focused[0];
+  return held.length === 1 ? held[0] : null;
 }
 
 const FIX = 'call again with confirm: true';
