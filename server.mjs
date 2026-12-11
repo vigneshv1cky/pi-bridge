@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { writeStamp as writeBuildStamp, watchExtension, EXTENSION_DIR } from './stamp.mjs';
 import { createJournal } from './journal.mjs';
 import { scrubTraffic } from './redact.mjs';
+import { uploadCheck } from './uploads.mjs';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
 // Read from package.json beside this file so the version lives in one place.
@@ -432,24 +433,7 @@ const COMMAND = {
   pi_type: 'type', pi_press: 'press', pi_signed_in: 'signedIn', pi_scroll: 'scroll',
 };
 
-// ---- what a file may be, before it can leave the machine ----------------------
-const UPLOAD_ROOTS = [os.tmpdir(), path.join(os.homedir(), '.pi-bridge', 'uploads')]
-  .concat(String(process.env.PI_BRIDGE_UPLOAD_ROOTS || '').split(':').filter(Boolean))
-  .map((p) => path.resolve(p));
-const SECRET_PATH = [/(^|\/)\.ssh(\/|$)/, /(^|\/)\.aws(\/|$)/, /(^|\/)\.gnupg(\/|$)/, /(^|\/)\.config(\/|$)/,
-  /(^|\/)\.netrc$/, /(^|\/)\.env(rc)?(\.[^/]*)?$/i, /(^|\/)id_[a-z0-9_]+$/i, /\.(pem|key|p12|pfx)$/i];
-
-function uploadRefusal(files) {
-  for (const raw of files) {
-    const abs = path.resolve(String(raw).replace(/^~(?=\/|$)/, os.homedir()));
-    if (SECRET_PATH.some((re) => re.test(abs))) return { refused: 'upload', file: abs, why: 'that path holds credentials' };
-    if (!fs.existsSync(abs)) return { refused: 'upload', file: abs, why: 'no such file' };
-    if (!UPLOAD_ROOTS.some((root) => abs === root || abs.startsWith(root + path.sep))) {
-      return { refused: 'upload', file: abs, why: 'outside the upload roots', roots: UPLOAD_ROOTS };
-    }
-  }
-  return null;
-}
+// ---- what a file may be, before it can leave the machine: uploads.mjs -----------
 
 // ---- H2: a local file is not a page, and must be asked for explicitly ----------
 const BLOCKED_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
@@ -747,16 +731,23 @@ async function callToolInner(name, args = {}) {
     return { content: [{ type: 'image', data, mimeType: 'image/jpeg' }] };
   }
   if (name === 'pi_pointer' && (args.action === 'drop' || args.action === 'drag') && Array.isArray(args.files) && args.files.length) {
-    const why = uploadRefusal(args.files);
-    if (why) return { content: [{ type: 'text', text: JSON.stringify({ ...why, how: 'a drop hands these files to the page' }) }], isError: true };
+    const checked = uploadCheck(args.files);
+    if (checked.refusal) return { content: [{ type: 'text', text: JSON.stringify({ ...checked.refusal, how: 'a drop hands these files to the page' }) }], isError: true };
     if (args.confirm !== true) {
       return { content: [{ type: 'text', text: JSON.stringify({ refused: 'upload', files: args.files, why: 'a drop hands files to the page', fix: 'call again with confirm: true' }) }], isError: true };
     }
+    // the browser is handed the files that were checked, not names that could be re-pointed since
+    args = { ...args, files: checked.files };
   }
   if (name === 'pi_upload') {
     const files = args.files || (args.file ? [args.file] : []);
-    const why = files.length ? uploadRefusal(files) : null;
-    if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
+    if (files.length) {
+      const checked = uploadCheck(files);
+      if (checked.refusal) return { content: [{ type: 'text', text: JSON.stringify(checked.refusal) }], isError: true };
+      // the browser is handed the files that were checked, not names that could be re-pointed since
+      const { file, ...rest } = args;
+      args = { ...rest, files: checked.files };
+    }
   }
   if (!args.allowLocal) {
     const urls = name === 'pi_read_many' ? (args.urls || [])

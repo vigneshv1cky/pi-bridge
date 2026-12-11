@@ -8,6 +8,7 @@ import { deadAttachment } from '../extension/lib/attachment.js';
 import { copyVerdict } from '../extension/lib/clipboard.js';
 import { FETCHES, mediaWidth } from '../extension/lib/styleRule.js';
 import { scrubTraffic } from '../redact.mjs';
+import { uploadCheck } from '../uploads.mjs';
 import { watchExtension } from '../stamp.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -528,6 +529,35 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   const refused = ['1) { } html { background: red } @media (max-width: 1', -5, '12px', 'NaN', 1e9].map((v) => !!mediaWidth(v).refused);
   check('a media width is a number of pixels or none, and anything else is refused',
     JSON.stringify(got) === JSON.stringify([600, 600, 320, null, null]) && refused.every(Boolean), JSON.stringify({ got, refused }));
+}
+
+// an upload is judged by the file it reaches: a link inside a root to a file outside every root,
+// or to a key, used to pass because only the path it was given was read
+{
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-upload-'));
+  const root = path.join(top, 'root');
+  const outside = path.join(top, 'outside');
+  fs.mkdirSync(root);
+  fs.mkdirSync(path.join(outside, '.ssh'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'plain.txt'), 'ok');
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'no');
+  fs.writeFileSync(path.join(outside, '.ssh', 'id_ed25519'), 'key');
+  fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'link.txt'));
+  fs.symlinkSync(path.join(outside, '.ssh', 'id_ed25519'), path.join(root, 'key-link'));
+  fs.symlinkSync(path.join(outside, 'gone.txt'), path.join(root, 'dangling'));
+  // a root reached through a link, as the temporary folder is on macOS
+  fs.symlinkSync(root, path.join(top, 'root-link'));
+  const opts = { roots: [path.join(top, 'root-link')], home: top };
+  const inRoot = (name) => uploadCheck([path.join(top, 'root-link', name)], opts);
+  const viaLink = inRoot('link.txt'), toKey = inRoot('key-link'), dangling = inRoot('dangling'), plain = inRoot('plain.txt');
+  check('a link in an upload root is judged by the file it reaches',
+    (viaLink.refusal || {}).why === 'outside the upload roots' && /credentials/.test((toKey.refusal || {}).why || '')
+      && (dangling.refusal || {}).why === 'no such file',
+    JSON.stringify({ viaLink: viaLink.refusal || viaLink.files, toKey: toKey.refusal || toKey.files, dangling: dangling.refusal || dangling.files }));
+  check('a file in a root reached through a link is allowed, and handed on by its real path',
+    !plain.refusal && plain.files.length === 1 && plain.files[0] === fs.realpathSync(path.join(root, 'plain.txt')),
+    JSON.stringify(plain));
+  fs.rmSync(top, { recursive: true, force: true });
 }
 
 const failed = results.filter((r) => !r).length;

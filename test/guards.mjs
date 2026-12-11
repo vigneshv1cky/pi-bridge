@@ -375,6 +375,23 @@ check('the style tool still applies an ordinary style',
 await call('pi_css', { clear: true });
 // ---- end the style tool ----
 
+// ---- a link in an upload root ----
+// the upload check read the path it was given, so a link inside an upload root carried a file
+// from outside it (low finding, 2026-12-10). The file sits in this folder, outside every root
+const outsideFile = path.join(path.dirname(new URL(import.meta.url).pathname), '.guard-outside-' + process.pid + '.txt');
+const linkInRoot = path.join(os.tmpdir(), 'guard-link-' + process.pid + '.txt');
+fs.writeFileSync(outsideFile, 'not for upload\n');
+fs.rmSync(linkInRoot, { force: true });
+fs.symlinkSync(outsideFile, linkInRoot);
+await call('pi_navigate', { url: base + '?upload-link=1' });
+await new Promise((res) => setTimeout(res, 300));
+r = await call('pi_upload', { selector: 'input[type=file]', files: [linkInRoot], confirm: true });
+fs.rmSync(linkInRoot, { force: true });
+fs.rmSync(outsideFile, { force: true });
+check('a link in an upload root to a file outside it: refused',
+  r.isError && r.raw.refused === 'upload' && /outside the upload roots/.test(String(r.raw.why || '')), r.text.slice(0, 200));
+// ---- end a link in an upload root ----
+
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
 // this assertion fail about one run in two, so the test now waits for the url it clicked to
