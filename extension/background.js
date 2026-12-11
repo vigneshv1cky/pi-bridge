@@ -823,8 +823,30 @@ async function trustedClick(tabId, rect) {
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 });
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
+    lastClickAt.set(tabId, Date.now());
     return { clicked: { x, y } };
   }, { retry: false });
+}
+
+// The time of the last trusted click on each tab. A key sent straight after a click could arrive
+// before the click's focus did: the submit check then judged the page body, let a carriage return
+// or an Enter through, and the field that took the focus a moment later received it. Seen in guard
+// runs on 2026-12-11 as presses that were neither refused nor typed where they were aimed.
+const lastClickAt = new Map();
+
+// waits briefly for the focus a click is about to give, before a key is judged or sent: until
+// something other than the page body holds the caret, or about 400 ms
+async function settleFocus(tabId) {
+  if (Date.now() - (lastClickAt.get(tabId) || 0) > 1500) return;
+  for (let i = 0; i < 10; i++) {
+    const tag = await run(tabId, () => {
+      let el = document.activeElement;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+      return el ? el.tagName : null;
+    }).catch(() => null);
+    if (tag && tag !== 'BODY' && tag !== 'HTML') return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
 }
 
 // the frame at the end of a path from the top answers for a point in its own coordinates; every
@@ -1064,8 +1086,11 @@ async function handle(cmd) {
           return { from: start, to, steps, durationMs: duration };
         }
         await fire('mouseMoved', start.x, start.y, { button: 'none' });
-        await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
-        await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1 });
+        // the button held while pressed, as the selector click sends it: without it a form control
+        // may not treat the pair as a click
+        await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1, buttons: btnMask });
+        await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1, buttons: 0 });
+        lastClickAt.set(id, Date.now());
         return { clicked: start };
       }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
@@ -2252,6 +2277,8 @@ async function handle(cmd) {
       // grids and rich editors expose nothing a selector can address, and one insertion is
       // both faster and free of the per-key duplication of key events.
       if (!cmd.selector || cmd.selector === 'focused' || cmd.into === 'focused') {
+        // text for whatever holds the caret waits for the focus a click just gave, as a key does
+        await settleFocus(id);
         if (cmd.submit && cmd.confirm !== true) {
           return { tabId: id, refused: 'submit', why: 'this call would submit the form under the caret', fix: 'call again with confirm: true' };
         }
@@ -2334,6 +2361,7 @@ async function handle(cmd) {
     }
     case 'press': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
+      await settleFocus(id);
       // text with no key named is typed, not pressed. Defaulting the key to Enter here
       // pressed Enter ahead of the characters, and on Sheets that committed the name
       // box and dropped the text into the hidden cell editor
