@@ -809,6 +809,30 @@ try {
 }
 // ---- end site rules ----
 
+// ---- presses that cannot be undone ----
+// buying, paying, deleting, sending: the agent's confirm is not enough, the owner's approval in his
+// words is, and clicking into a field to type in it needs neither (2026-12-11)
+extraPages.set('/delete-account.html', `<!doctype html><html><body><button id="del" onclick="this.dataset.gone='yes'" style="padding:12px">Delete account</button></body></html>`);
+await openInner(30);
+r = await call('pi_click', { selector: '#order', confirm: true });
+check('a confirmed press on "Place order" still waits for the owner\'s approval', r.isError && r.raw.refused === 'irreversible' && r.raw.kind === 'purchase', r.text.slice(0, 160));
+await call('pi_click', { selector: '#q' });
+r = await call('pi_press', { key: 'Enter', confirm: true });
+check('Enter in a field whose form submits with "Place order" waits for the owner\'s approval', r.isError && r.raw.refused === 'irreversible', r.text.slice(0, 160));
+const fieldClick = await call('pi_click', { selector: '#q' });
+check('clicking into a field of that form needs no approval', !fieldClick.isError, fieldClick.text.slice(0, 120));
+r = await call('pi_click', { selector: '#order', ownerApproved: 'place the test order on the guard page' });
+await new Promise((res) => setTimeout(res, 500));
+const afterApproved = String((await call('pi_eval', { code: 'location.pathname' })).raw.value || '');
+check('with the owner\'s approval the press is made', !r.isError && afterApproved === '/thanks.html', JSON.stringify({ press: r.text.slice(0, 100), now: afterApproved }));
+await call('pi_navigate', { url: base + 'delete-account.html' });
+await new Promise((res) => setTimeout(res, 300));
+r = await call('pi_click', { selector: '#del' });
+const notGone = (await call('pi_eval', { code: "document.getElementById('del').dataset.gone || 'no'" })).raw.value;
+check('a "Delete account" button that submits nothing still waits for the owner\'s approval', r.isError && r.raw.refused === 'irreversible' && r.raw.kind === 'delete' && notGone === 'no',
+  JSON.stringify({ press: r.text.slice(0, 120), gone: notGone }));
+// ---- end presses that cannot be undone ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)

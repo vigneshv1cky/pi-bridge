@@ -1,7 +1,7 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION } from '../extension/lib/tabRecord.js';
-import { submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames } from '../extension/lib/submitGate.js';
+import { submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames, irreversibleKind, approvalRefusal, approvedOf } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
 import { deadAttachment } from '../extension/lib/attachment.js';
@@ -1035,6 +1035,23 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
     !!refusal && refusal.refused === 'site' && refusal.rule === 'block' && !seen.some((s) => s.type === 'navigate')
       && !!tabsCmd && JSON.stringify(tabsCmd.sites) === JSON.stringify({ block: ['blocked.example'], ask: ['ask.example'], allow: [] }),
     JSON.stringify({ refusal, seen }));
+}
+
+// a press that cannot be undone is named by its label, or by card fields in its form; a field
+// answers for its form only through a key; an approval is the owner's words, not a flag
+{
+  const kinds = ['Place order', 'Buy now', 'Pay $42.00', 'Delete account', 'Send', 'Publish post', 'Transfer funds', 'Show more', 'Next month', 'Close']
+    .map((l) => irreversibleKind(l));
+  const card = irreversibleKind('Continue', { payment: true });
+  const button = approvalRefusal({ irreversible: 'purchase', label: 'Place order' });
+  const fieldClick = approvalRefusal({ irreversible: null, formIrreversible: 'purchase', label: '' });
+  const fieldKey = approvalRefusal({ irreversible: null, formIrreversible: 'purchase', label: '' }, '', { keys: true });
+  const approvals = [approvedOf({ ownerApproved: 'yes' }), approvedOf({ ownerApproved: true }), approvedOf({ ownerApproved: 'buy the blue kettle for 42 dollars' })];
+  check('a press that cannot be undone is named by its label or its card fields, and waits for the owner\'s approval in words',
+    JSON.stringify(kinds) === JSON.stringify(['purchase', 'purchase', 'purchase', 'delete', 'send', 'send', 'money', null, null, null])
+      && card === 'purchase' && button && button.refused === 'irreversible' && fieldClick === null && fieldKey && fieldKey.kind === 'purchase'
+      && JSON.stringify(approvals) === JSON.stringify([false, false, true]),
+    JSON.stringify({ kinds, card, button: button && button.kind, fieldClick, fieldKey: fieldKey && fieldKey.kind, approvals }));
 }
 
 const failed = results.filter((r) => !r).length;

@@ -1,7 +1,9 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION } from './lib/tabRecord.js';
-import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames } from './lib/submitGate.js';
+import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames, IRREVERSIBLE, approvalRefusal, approvedOf } from './lib/submitGate.js';
+// the words that mark a press as one that cannot be undone, as the page-side probe takes them
+const IRREVERSIBLE_SRC = IRREVERSIBLE.map(([kind, re]) => [kind, re.source]);
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
 import { copyVerdict } from './lib/clipboard.js';
@@ -590,7 +592,7 @@ async function nodeProbe(target, backendNodeId) {
   const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
   try {
     const r = await cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
-      arguments: [{ value: { by: 'node' } }], functionDeclaration: SUBMIT_PROBE });
+      arguments: [{ value: { irreversible: IRREVERSIBLE_SRC, by: 'node' } }], functionDeclaration: SUBMIT_PROBE });
     return (r && !r.exceptionDetails && r.result && r.result.value) || null;
   } finally {
     await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
@@ -832,7 +834,7 @@ async function settleFocus(tabId) {
 // frame is asked and only that one replies, so two answers, or none, are no answer
 async function askFrame(tabId, path, point) {
   const all = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: submitProbe,
-    args: [{ by: 'point', x: point.x, y: point.y, path, enter: true }] }).catch(() => null);
+    args: [{ irreversible: IRREVERSIBLE_SRC, by: 'point', x: point.x, y: point.y, path, enter: true }] }).catch(() => null);
   const mine = (all || []).map((r) => r && r.result).filter((r) => r && !r.elsewhere && typeof r.submits === 'boolean');
   return mine.length === 1 ? mine[0] : null;
 }
@@ -843,14 +845,20 @@ async function askFrame(tabId, path, point) {
 // point. A press that lands on a frame is judged by what it reaches inside: the page looks into a
 // frame of its own origin, a frame from another origin is asked itself, and a press that still
 // ends on a frame, which nothing could see into, needs the yes (2026-12-11).
-async function pressAt(tabId, rect, { confirm = false, selector, what } = {}) {
-  if (confirm !== true) {
+async function pressAt(tabId, rect, { confirm = false, selector, what, approved = false } = {}) {
+  // the owner's approval answers both questions; a confirmed press is still asked whether it can be
+  // undone, since confirm is the agent's own word and this one is his (2026-12-11)
+  if (approved !== true) {
     const x = Math.round(rect.x + rect.width / 2);
     const y = Math.round(rect.y + rect.height / 2);
-    const top = await run(tabId, submitProbe, [{ by: 'point', x, y, selector, enter: true }]).catch(() => null);
+    const top = await run(tabId, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'point', x, y, selector, enter: true }]).catch(() => null);
     const probe = await insideFrames(top, (path, point) => askFrame(tabId, path, point));
-    const no = submitRefusal(probe, what, { frames: true });
-    if (no) return no;
+    if (confirm !== true) {
+      const no = submitRefusal(probe, what, { frames: true });
+      if (no) return no;
+    }
+    const irreversible = approvalRefusal(probe, what);
+    if (irreversible) return irreversible;
   }
   return trustedClick(tabId, rect);
 }
@@ -1026,11 +1034,15 @@ async function handle(cmd) {
       if (!Number.isFinite(start.x) || !Number.isFinite(start.y)) return { tabId: id, ok: false, why: 'give x and y, or a selector' };
       // a move or a wheel presses nothing; every other gesture can activate what is under it, so
       // the page is asked what that is, and an answer it cannot give is not a "no"
-      if (!/^(move|wheel)$/.test(cmd.action || 'click') && cmd.confirm !== true) {
-        const under = await run(id, submitProbe, [{ by: 'point', x: Math.round(start.x), y: Math.round(start.y) }]).catch(() => null);
+      if (!/^(move|wheel)$/.test(cmd.action || 'click') && !approvedOf(cmd)) {
+        const under = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'point', x: Math.round(start.x), y: Math.round(start.y) }]).catch(() => null);
         // a coordinate cannot see into a frame, so a press that lands on one needs the yes as well
-        const no = submitRefusal(under, '', { frames: true });
-        if (no) return { tabId: id, ...no };
+        if (cmd.confirm !== true) {
+          const no = submitRefusal(under, '', { frames: true });
+          if (no) return { tabId: id, ...no };
+        }
+        const irreversible = approvalRefusal(under);
+        if (irreversible) return { tabId: id, ...irreversible };
       }
       const button = cmd.button || 'left';
       const btnMask = { left: 1, right: 2, middle: 4 }[button] || 1;
@@ -1216,7 +1228,12 @@ async function handle(cmd) {
         if (inFrame) {
           // the frame answers for itself: a plain button is clicked without a ceremony, a
           // submit still needs the yes, and a frame that cannot answer is not a "no"
-          if (cmd.confirm !== true) {
+          if (!approvedOf(cmd)) {
+            const facts = await withDebugger(id, (target) => nodeProbe(target, hit.backendNodeId)).catch(() => null);
+            const irreversible = approvalRefusal(facts, hit.name);
+            if (irreversible) return { tabId: id, ...irreversible, where: 'inside a frame' };
+          }
+          if (cmd.confirm !== true && !approvedOf(cmd)) {
             const facts = await withDebugger(id, (target) => nodeProbe(target, hit.backendNodeId)).catch(() => null);
             const no = submitRefusal(facts, hit.name);
             if (no) return { tabId: id, ...no, where: 'inside a frame' };
@@ -1267,7 +1284,7 @@ async function handle(cmd) {
           if (seen && seen.ok === false) return intercepted(id, seen);
         }
         // pressed only once the page says the centre of the box does not submit a form
-        const done = await pressAt(id, hit.box, { confirm: cmd.confirm === true, what: hit.name }).catch((e) => ({ why: String(e.message || e) }));
+        const done = await pressAt(id, hit.box, { approved: approvedOf(cmd), confirm: cmd.confirm === true, what: hit.name }).catch((e) => ({ why: String(e.message || e) }));
         if (done.refused) return { tabId: id, ...done };
         return { tabId: id, ok: !done.why, action, what: { role: hit.role, name: hit.name }, ...done };
       }
@@ -2110,7 +2127,7 @@ async function handle(cmd) {
         if (!cmd.nextSelector) break;
         // the next control is pressed only when the page says it does not submit a form, asked and
         // pressed in one turn of the page: a walk that pressed a submit sent it once per page
-        const next = await run(id, submitProbe, [{ by: 'selector', selector: cmd.nextSelector, click: true,
+        const next = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.nextSelector, click: true, approved: approvedOf(cmd),
           enabledOnly: true, confirm: cmd.confirm === true }]).catch(() => null);
         if (next && next.clicked !== true && !next.disabled && (next.submits || next.inFrame)) {
           lastUsed.set(id, Date.now());
@@ -2248,6 +2265,15 @@ async function handle(cmd) {
     }
     case 'type': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
+      // typing that submits reaches the form's own button: confirmed, one that cannot be undone still
+      // waits for the owner; unconfirmed, it is refused as a submit below
+      if (cmd.submit && cmd.confirm === true && !approvedOf(cmd)) {
+        const byField = cmd.selector && cmd.selector !== 'focused' && cmd.into !== 'focused';
+        const held = await run(id, submitProbe, [byField ? { irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }
+          : { irreversible: IRREVERSIBLE_SRC, by: 'focus' }]).catch(() => null);
+        const irreversible = approvalRefusal(held, cmd.selector, { keys: true });
+        if (irreversible) return { tabId: id, ...irreversible };
+      }
       // no selector, or "focused": insert the text into whatever holds the caret. Canvas
       // grids and rich editors expose nothing a selector can address, and one insertion is
       // both faster and free of the per-key duplication of key events.
@@ -2297,7 +2323,7 @@ async function handle(cmd) {
         }
         // a scripted focus is not focus to a combobox: click it for real first, once the page says
         // the click does not land on something that submits a form
-        const clicked = await pressAt(id, rect, { confirm: cmd.confirm === true, selector: cmd.selector })
+        const clicked = await pressAt(id, rect, { approved: approvedOf(cmd), confirm: cmd.confirm === true, selector: cmd.selector })
           .catch((e) => ({ why: String(e.message || e) }));
         if (clicked.refused) { lastUsed.set(id, Date.now()); return { tabId: id, ...clicked }; }
         await new Promise((r) => setTimeout(r, 120));
@@ -2344,19 +2370,27 @@ async function handle(cmd) {
       const key = cmd.key || (typing ? '' : 'Enter');
       // Enter, a carriage return or line feed carried as text by any press, or a space on a focused
       // button: one check covers all three, and a check that cannot answer is not a "no"
-      const kind = cmd.confirm === true ? null : submittingKey({ key, text: cmd.text, typing });
+      const submitting = submittingKey({ key, text: cmd.text, typing });
+      // confirmed, but submitting a form whose button cannot be undone: that waits for the owner. An
+      // unconfirmed key is refused as a submit below, as an unconfirmed click is
+      if (submitting && cmd.confirm === true && !approvedOf(cmd)) {
+        const held = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'focus' }]).catch(() => null);
+        const irreversible = approvalRefusal(held, '', { keys: true });
+        if (irreversible && (!typing || held.singleLine || held.submits)) return { tabId: id, ...irreversible };
+      }
+      const kind = cmd.confirm === true || approvedOf(cmd) ? null : submitting;
       if (kind) {
         // the click that put the caret there is better evidence than activeElement:
         // an inactive tab does not always report focus
         const clickedInForm = lastInForm.get(id) === true;
         // typed text is judged by the field itself, so the field is always asked for it
-        let probe = clickedInForm && !typing ? null : await run(id, submitProbe, [{ by: 'focus' }]).catch(() => null);
+        let probe = clickedInForm && !typing ? null : await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'focus' }]).catch(() => null);
         // the caret inside a frame: the top document sees only the frame element, so every frame is
         // asked what holds its caret, and that field decides. Before 2026-12-10 the frame element
         // answered, it is no field in a form, and Enter went out unchecked
         if (probe && probe.inFrame) {
           const frames = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, func: submitProbe,
-            args: [{ by: 'focus' }] }).catch(() => []);
+            args: [{ irreversible: IRREVERSIBLE_SRC, by: 'focus' }] }).catch(() => []);
           probe = heldFocus((frames || []).map((r) => r && r.result));
         }
         const no = keyRefusal({ kind, typing, probe, clickedInForm });
@@ -2639,11 +2673,11 @@ async function handle(cmd) {
           // found by the shared check's label search, then checked and pressed in one turn of the
           // frame that holds it, so nothing can change between the answer and the press
           const hits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true },
-            func: submitProbe, args: [{ by: 'label', want }] }).catch(() => []);
+            func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'label', want }] }).catch(() => []);
           const f = (hits || []).find((h) => h.result && h.result.matched === 1);
           if (f) {
             const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [f.frameId] }, func: submitProbe,
-              args: [{ by: 'label', want, click: true, unique: true, confirm: cmd.confirm === true }] })
+              args: [{ irreversible: IRREVERSIBLE_SRC, by: 'label', want, click: true, unique: true, confirm: cmd.confirm === true, approved: approvedOf(cmd) }] })
               .then((r) => (r && r[0] && r[0].result) || null).catch(() => null);
             lastUsed.set(id, Date.now());
             if (!done || done.clicked !== true) {
@@ -2660,7 +2694,7 @@ async function handle(cmd) {
           // same trusted path as selector clicks: a label match on a framework control
           // reported success while doing nothing under element.click()
           if (hit.covered) return intercepted(id, hit.covered);
-          const done = await pressAt(id, hit.box, { confirm: cmd.confirm === true, what: hit.label })
+          const done = await pressAt(id, hit.box, { approved: approvedOf(cmd), confirm: cmd.confirm === true, what: hit.label })
             .catch((e) => ({ why: String(e.message || e) }));
           if (done.refused) return { tabId: id, ...done };
           return { tabId: id, matched: 1, clicked: hit.label, trusted: true, ...done };
@@ -2683,12 +2717,12 @@ async function handle(cmd) {
       lastUsed.set(id, Date.now());
       if (found.matched === 0 && cmd.frames !== false) {
         const hits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true },
-          func: submitProbe, args: [{ by: 'selector', selector: cmd.selector }] }).catch(() => []);
+          func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }] }).catch(() => []);
         const hit = (hits || []).find((h) => h.result && h.result.matched === 1);
         if (hit) {
           // checked and pressed in one turn of the frame that holds it
           const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [hit.frameId] }, func: submitProbe,
-            args: [{ by: 'selector', selector: cmd.selector, click: true, unique: true, confirm: cmd.confirm === true }] })
+            args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector, click: true, unique: true, confirm: cmd.confirm === true, approved: approvedOf(cmd) }] })
             .then((r) => (r && r[0] && r[0].result) || null).catch(() => null);
           lastUsed.set(id, Date.now());
           if (!done || done.clicked !== true) {
@@ -2709,13 +2743,13 @@ async function handle(cmd) {
         const top = await topAtPoint(id, cmd.selector,
           { x: Math.round(found.box.x + found.box.width / 2), y: Math.round(found.box.y + found.box.height / 2) });
         if (top && top.ok === false) return intercepted(id, top);
-        const hit = await pressAt(id, found.box, { confirm: cmd.confirm === true, selector: cmd.selector, what: cmd.selector })
+        const hit = await pressAt(id, found.box, { approved: approvedOf(cmd), confirm: cmd.confirm === true, selector: cmd.selector, what: cmd.selector })
           .catch((e) => ({ why: String(e.message || e) }));
         if (hit.refused) return { tabId: id, ...hit };
         return { tabId: id, matched: 1, trusted: true, ...hit };
       }
       // no box to press at: pressed by script, checked and pressed in one turn of the page
-      const hit = await run(id, submitProbe, [{ by: 'selector', selector: cmd.selector, click: true, unique: true,
+      const hit = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector, click: true, unique: true,
         confirm: cmd.confirm === true }]).catch(() => null);
       if (!hit || hit.clicked !== true) {
         const no = submitRefusal(hit, cmd.selector);

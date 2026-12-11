@@ -25,6 +25,22 @@
 //                      read is entered, one from another origin is named by its path for the
 //                      extension to ask; a coordinate press leaves it unset and stays on the frame
 //   path: [i, ...]     with by: 'point', answer only in the frame at this path from the top
+// What a press does that cannot be undone, judged by the control's own label, or for a field by
+// the label of the button its form submits with, and by card fields in the form (2026-12-11). The
+// words are English; a control labelled in another language is not recognised.
+export const IRREVERSIBLE = [
+  ['purchase', /\b(place (your )?order|buy( now)?|purchase|pay( now)?|checkout|check out|complete (your )?(order|purchase|payment)|confirm (and pay|order|purchase|payment)|submit (order|payment)|book now|reserve now|place bid|donate)\b/i],
+  ['money', /\b(transfer|send money|withdraw|wire)\b/i],
+  ['delete', /\b(delete|erase|destroy|deactivate|close (my |your )?account|cancel (my |your )?(account|subscription|membership|order)|empty (trash|bin))\b/i],
+  ['send', /\b(send|post|publish|tweet|share|reply( all)?|e-?sign|sign and submit)\b/i],
+];
+export function irreversibleKind(label, { payment = false } = {}) {
+  if (payment) return 'purchase';
+  const text = String(label || '');
+  for (const [kind, re] of IRREVERSIBLE) if (re.test(text)) return kind;
+  return null;
+}
+
 export function submitProbe(spec) {
   const s = spec || {};
   const self = this;
@@ -84,8 +100,19 @@ export function submitProbe(spec) {
     // the one kind of field a typed line break submits; a textarea or an editor takes it as text
     const singleLine = el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|image|file|hidden|range|color)$/i.test(el.type || '');
     const shown = control || el;
+    // what the press would do that cannot be undone: the control's own label; for a field, the label of
+    // the button its form submits with; a form holding card fields is a payment whatever it says
+    const formAround = form || (() => { for (let n = el; n; n = up(n)) if (n.tagName === 'FORM') return n; return null; })();
+    const payment = !!formAround && !!formAround.querySelector('[autocomplete^="cc-"], input[name*="card" i], input[name*="cvv" i], input[name*="cvc" i]');
+    const isField = !control || /^(INPUT|TEXTAREA|SELECT)$/.test(control.tagName) && !/^(submit|image|button|reset)$/i.test(control.type || '');
+    const defaultButton = isField && formAround ? formAround.querySelector('button:not([type]), button[type=submit], input[type=submit], input[type=image]') : null;
+    const kindOf = (text) => { for (const [kind, src] of (s.irreversible || [])) if (new RegExp(src, 'i').test(text)) return kind; return null; };
+    // a control is judged by its own label; a field by what its form submits with, which only a key
+    // or a submitting call reaches: clicking into a field to type in it undoes nothing
+    const irreversible = isField ? null : (payment && submits ? 'purchase' : kindOf(name(shown)));
+    const formIrreversible = isField && formAround ? (payment ? 'purchase' : (defaultButton ? kindOf(name(defaultButton)) : null)) : null;
     return { found: true, submits, inForm: !!form || around, owned: !!form, singleLine, editable: el.isContentEditable === true,
-             inFrame, label: name(shown).slice(0, 48), tag: shown.tagName.toLowerCase() };
+             inFrame, label: name(shown).slice(0, 48), tag: shown.tagName.toLowerCase(), irreversible, formIrreversible };
   };
   let el = null;
   let matched = 0;
@@ -191,7 +218,8 @@ export function submitProbe(spec) {
   if (s.enabledOnly && (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true'))) {
     return { ...out, disabled: true, clicked: false };
   }
-  if (s.confirm !== true && (out.submits || (s.frames === true && out.inFrame))) return { ...out, clicked: false };
+  if (s.approved !== true && s.confirm !== true && (out.submits || (s.frames === true && out.inFrame))) return { ...out, clicked: false };
+  if (s.approved !== true && out.irreversible) return { ...out, clicked: false };
   el.click();
   return { ...out, clicked: true };
 }
@@ -227,6 +255,22 @@ export async function insideFrames(probe, ask, { depth = 4 } = {}) {
 }
 
 const FIX = 'call again with confirm: true';
+
+// A press that cannot be undone waits for the owner, whatever the agent has confirmed: buying or
+// paying, moving money, deleting, and sending or publishing. His approval is asked for by the agent
+// in its session and passed back in his words.
+const DOES = { purchase: 'buy or pay', money: 'move money', delete: 'delete something', send: 'send or publish something' };
+//   keys: true   a key or a submitting call: a field answers for the form it would submit
+export function approvalRefusal(probe, what, { keys = false } = {}) {
+  if (!probe || typeof probe !== 'object') return null;
+  const kind = probe.irreversible || (keys ? probe.formIrreversible : null);
+  if (!kind) return null;
+  return { refused: 'irreversible', kind, what: probe.label || what || '',
+           why: (keys ? 'this would submit a form that would ' : 'this press would ') + (DOES[kind] || 'do something') + ', which cannot be undone',
+           fix: 'ask the owner in your session, then call again with ownerApproved set to what he approved, in words' };
+}
+// an approval is the owner's words, not a flag
+export const approvedOf = (cmd) => !!cmd && typeof cmd.ownerApproved === 'string' && cmd.ownerApproved.trim().length >= 8;
 
 // A check that did not answer is not a "no": the press is refused unless the caller holds a yes.
 // With frames: true a press that still ends on a frame is refused too, because nothing saw what it
