@@ -2,7 +2,7 @@
 
 A Chrome extension and an MCP server that let an agent drive a browser in a window of its own. It creates, activates and closes only inside that window, and reopens or closes anything outside it only when force and confirm arrive together; it refuses the actions that can cost something without an explicit yes. The promise covers those three, not every interaction: a call that picks the tab itself stays inside Pi's window and Pi's record, while a tool handed a tab id acts on that tab, the owner's included.
 
-**56 tools.** Everything measured below was taken on this machine — the interaction, security and hand-timed latency figures on 2026-12-09, the benchmark on 2026-12-10 — and the sections that record a bug carry the date it was found.
+**57 tools.** Everything measured below was taken on this machine — the interaction, security and hand-timed latency figures on 2026-12-09, the benchmark on 2026-12-10 — and the sections that record a bug carry the date it was found.
 
 ## How it fits together
 
@@ -431,4 +431,4 @@ node docs.mjs
 node docs.mjs --check
 ```
 
-The table is generated from the descriptions in `server.mjs`; `--check` exits non-zero when the README is not what the generator would write.
+The table, and the tool count in the opening paragraph, are generated from the descriptions in `server.mjs`; `--check` exits non-zero when the README is not what the generator would write. The opening count said 56 for a day after the 57th tool landed, because only the table was compared (2026-12-11).

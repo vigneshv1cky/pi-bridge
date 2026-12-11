@@ -25,13 +25,18 @@ const readme = new URL('README.md', import.meta.url);
 const original = fs.readFileSync(readme, 'utf8');
 const START = '<!-- tools:start -->', END = '<!-- tools:end -->';
 if (!original.includes(START)) { console.error('README has no tools:start marker'); process.exit(1); }
-const text = original.slice(0, original.indexOf(START) + START.length) + '\n' + lines.join('\n') + '\n' + original.slice(original.indexOf(END));
+let text = original.slice(0, original.indexOf(START) + START.length) + '\n' + lines.join('\n') + '\n' + original.slice(original.indexOf(END));
+// the count in the opening paragraph is generated as well: it said 56 for a day after the 57th
+// tool landed, because only the table was compared (2026-12-11)
+const OPENING = /\*\*\d+ tools\.\*\*(?= Everything measured below)/;
+if (!OPENING.test(text)) { console.error('README has no tool count in its opening paragraph'); process.exit(1); }
+text = text.replace(OPENING, `**${tools.length} tools.**`);
 
 // --check: fail when the README is not what this would write, so a drifted description
 // or a hand-edited row cannot pass as generated
 if (process.argv.includes('--check')) {
-  if (text !== original) { console.error('README tool table differs from the source: run node docs.mjs'); process.exit(1); }
-  console.log(`README tool table matches the source (${tools.length} tools)`);
+  if (text !== original) { console.error('README tool table or tool count differs from the source: run node docs.mjs'); process.exit(1); }
+  console.log(`README tool table and count match the source (${tools.length} tools)`);
   process.exit(0);
 }
 fs.writeFileSync(readme, text);
