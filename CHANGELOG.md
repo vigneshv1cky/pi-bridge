@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Thirty-one commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Thirty-two commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -59,6 +59,7 @@ Tools
 - Two declarations nothing called, the activation option three call sites passed to a helper that never read it, and the stale `extension/lib/build.json` are gone. The comment above the helper now describes what it does.
 
 Tests
+- Two guard assertions could pass without testing anything. The isolation check asked for a page variable on a page that defined none, so "the isolated world cannot see it" held in every world; it now runs on the guard page, which defines the variable, beside a new assertion that the page's own world sees it. The page-started download check accepted any cancellation in the extension's record, which outlives a run; it now counts only one made after its own click. Seventy-six guard assertions.
 - Eight unit assertions cover the record and close-all's list. Five of them failed against the code they replace.
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.

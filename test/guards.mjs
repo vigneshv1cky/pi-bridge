@@ -43,7 +43,8 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>guard suit
 <form method="get" action="/thanks.html">
   <input name="plain">
 <input id="keys" value="select me" style="width:200px">
-<script>window.__enters = 0; document.getElementById('keys').addEventListener('keydown', (e) => { if (e.key === 'Enter') window.__enters++; });</script>
+<script>window.__enters = 0; document.getElementById('keys').addEventListener('keydown', (e) => { if (e.key === 'Enter') window.__enters++; });
+window.__piGuardProbe = 'page-secret';</script>
   <input type="submit" value="Submit order">
 </form>
 <input type="file" name="upload">
@@ -184,17 +185,19 @@ check('Enter in a form: refused', r.isError && r.raw.refused === 'submit', r.tex
 r = await call('pi_upload', { selector: 'input[type=file]', files: ['/etc/hosts'] });
 check('upload without confirm: refused', r.isError && r.raw.refused === 'upload', r.text);
 
-const before = fs.readdirSync(path.join(os.homedir(), 'Downloads')).length;
 r = await call('pi_download', { url: base + 'file.csv', filename: 'pi-guard-test.csv' });
 check('download without confirm: refused', r.isError && r.raw.refused === 'download', r.text);
 
-// 8: a download the page starts itself is cancelled
+// 8: a download the page starts itself is cancelled. The record of cancellations outlives a run,
+// so only an entry made after this click counts: any earlier one satisfied the check before
+const clickAt = Date.now();
 await call('pi_click', { selector: 'text=Save the file' });
 await new Promise((res) => setTimeout(res, 1500));
 const st = await call('pi_status');
 const blocked = (st.raw.extension && st.raw.extension.blockedDownloads) || [];
-check('page-started download: cancelled', blocked.length > 0 && !fs.existsSync(path.join(os.homedir(), 'Downloads', 'file.csv')),
-  'blocked=' + blocked.length);
+const blockedNow = blocked.filter((b) => b.at >= clickAt - 1000 && /file\.csv/.test(String(b.url)));
+check('page-started download: cancelled', blockedNow.length > 0 && !fs.existsSync(path.join(os.homedir(), 'Downloads', 'file.csv')),
+  JSON.stringify({ thisRun: blockedNow.length, recorded: blocked.length }));
 
 // 9: a click inside a frame reaches the frame, and the frame proves it
 r = await call('pi_click', { selector: 'text=Inside the frame' });
@@ -558,11 +561,17 @@ check('a token response is scrubbed in network replies and in the HAR, and its o
   scrubbed(rowBody) && scrubbed(harBody), JSON.stringify({ row: rowBody.slice(0, 140), har: harBody.slice(0, 140) }));
 await call('pi_unwatch');
 
-// eval runs in an isolated world by default, and the main world needs a yes
+// eval runs in an isolated world by default, and the main world needs a yes. The checks run on
+// the page that defines the variable: on any other page "cannot see it" was true of every world
+await call('pi_navigate', { url: base + '?eval=1' });
+await new Promise((res) => setTimeout(res, 300));
 r = await call('pi_eval', { code: 'document.title' });
 check('eval: isolated world reads the DOM', r.raw.ok === true && typeof r.raw.value === 'string', r.text);
 r = await call('pi_eval', { code: 'typeof window.__piGuardProbe' });
 check('eval: isolated world cannot see page globals', r.raw.value === 'undefined', r.text);
+// the variable must exist for that to mean anything: the page defines it, and its own world sees it
+r = await call('pi_eval', { code: 'window.__piGuardProbe', world: 'main', confirm: true });
+check('eval: the page\'s own world sees the variable the isolated one cannot', r.raw.value === 'page-secret', r.text);
 r = await call('pi_eval', { code: 'window.__piGuardProbe', world: 'main' });
 check('eval: the main world needs confirm', r.isError && r.raw.refused === 'eval', r.text);
 
