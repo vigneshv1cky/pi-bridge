@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
@@ -1904,13 +1904,12 @@ async function handle(cmd) {
     }
     case 'reset': {
       const closed = await sweep(undefined);
+      let refused = [];
       if (agentWindow !== undefined) {
-        const ids = [...opened];
-        if (ids.length) { await chrome.tabs.ungroup(ids).catch(() => undefined); await new Promise((r) => setTimeout(r, 200)); }
-        for (const id of ids) {
-          const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
-          if (ok) unmarkOpened(id);
-        }
+        // the rule close-all keeps: a tab that refused to close stays in the record, and is reported
+        ({ refused } = await resetTabs([...opened], {
+          ungroup: async (list) => { await chrome.tabs.ungroup(list).catch(() => undefined); await new Promise((r) => setTimeout(r, 200)); },
+          remove: (id) => chrome.tabs.remove(id), unmark: (id) => unmarkOpened(id) }));
         // the keeper tab closeAll left behind is ours too, and it sits in this window on
         // purpose: counted as a tab of someone else's, it keeps its window alive forever
         if (typeof keeperTabId === 'number') {
@@ -1924,7 +1923,7 @@ async function handle(cmd) {
           agentWindow = undefined; keeperTabId = undefined;
         }
       }
-      // the sweep is decided from the record, so it runs before the record is cleared
+      // the sweep is decided from the record, which now holds only the tabs that refused to close
       let swept = 0;
       const all = await chrome.windows.getAll({ populate: true }).catch(() => []);
       for (const w of all) {
@@ -1933,9 +1932,14 @@ async function handle(cmd) {
         const ours = tabs.length > 0 && tabs.every((t) => opened.has(t.id));
         if (ours && !w.focused) { await chrome.windows.remove(w.id).catch(() => undefined); swept++; }
       }
-      opened.clear(); agentWindow = undefined; keeperTabId = undefined;
-      await chrome.storage.session.remove(STORE).catch(() => undefined);
-      return { strayWindowsClosed: closed, blankWindowsSwept: swept, windowsLeft: (await windowsWithPiGroup()).length };
+      // the record keeps only what refused to close, and Pi keeps its window while such a tab is in
+      // it, so a later close can try again; with nothing refused, the window is forgotten as before
+      if (!refused.length) {
+        agentWindow = undefined; keeperTabId = undefined;
+        await chrome.storage.session.remove(STORE).catch(() => undefined);
+      }
+      return { strayWindowsClosed: closed, blankWindowsSwept: swept, windowsLeft: (await windowsWithPiGroup()).length,
+               ...(refused.length ? { refused, why: 'Chrome did not close these tabs, so they stay in Pi\'s record' } : {}) };
     }
     case 'extract': {
       const id = cmd.tabId || (await lastUsedTab());

@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -143,6 +143,16 @@ const slowStore = (initial) => {
   const pick = pickDefaultTab({ lastUsed: new Map([[5, 200], [6, 100]]), opened: new Set([5, 6]),
     tabs: [{ id: 5, windowId: 900, groupId: -1 }, { id: 6, windowId: 100, groupId: 3 }], agentWindow: 100, piGroupId: 3 });
   check('a call naming no tab skips a recorded tab the owner has taken into his own window', pick === 6, String(pick));
+}
+
+// ---- reset ---------------------------------------------------------------------------
+{
+  const opened = new Set([1, 2, 3]);
+  const { refused } = await resetTabs([1, 2, 3], { opened, ungroup: async () => {}, unmark: (id) => opened.delete(id),
+    remove: async (id) => { if (id === 2) throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); } });
+  check('a reset keeps a tab that refused to close in the record, and says so',
+    opened.has(2) && !opened.has(1) && !opened.has(3) && Array.isArray(refused) && refused.includes(2),
+    JSON.stringify({ opened: [...opened], refused }));
 }
 
 // ---- reusing an idle tab -----------------------------------------------------------

@@ -121,6 +121,15 @@ export function pickDefaultTab({ lastUsed, opened, tabs = [], agentWindow, piGro
   return best;
 }
 
+// Closing every recorded tab for a reset, by the rule close-all keeps: a tab that refused to close
+// stays in the record and is reported. Until 2026-12-10 a reset cleared the record afterwards,
+// refused tabs and all, while the stored copy kept them, so the two disagreed and the survivors
+// could be proved Pi's by no tool until the worker restarted.
+export async function resetTabs(ids, { ungroup, remove, unmark }) {
+  if (ids.length) await Promise.resolve().then(() => ungroup(ids)).catch(() => undefined);
+  return closeTabs(ids, { remove, unmark });
+}
+
 // A tab idle long enough to be reused for another page, and nothing still attached to it. A watch,
 // a recording, an interception rule or an armed upload belongs to the tab rather than the page,
 // so until 2026-12-10 a tab reused for another page carried it there: requests on the new page

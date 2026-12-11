@@ -44,6 +44,7 @@ Submissions
 - The pagination walk, key presses and pointer actions list `confirm` in their schemas; all three already asked for it in their refusals.
 
 Tools
+- A reset keeps a tab that refused to close in the record and reports it, the rule close-all and the single close already kept. It cleared the record afterwards, refused tabs and all, while the stored copy kept them, so the two disagreed until the worker restarted; it now also keeps Pi's window while such a tab is in it.
 - An idle tab is reused for another page only when nothing is still attached to it. A watch, a recording, an interception rule or an armed upload belongs to the tab, so a reused tab carried it to the new page: its requests failed by the old rule, and a watch mixed two pages under one tab.
 - A slow page is not a dead attachment. A command that did not answer in time counted as one, so a page busy with script was detached, lost its watch, its recording and an armed upload, and a command allowed a retry ran twice; a deadline now counts only when Chrome no longer lists the tab as attached, and the rule is in `extension/lib/attachment.js`.
 - A tab watched a second time records its traffic. Stopping a watch or a recording detached the debugger but left the extension believing the tab attached, because Chrome reports no detach the extension makes itself; the next watch skipped the attach, its setup failed without a word, and it recorded nothing. Found while testing the scrubbing of network bodies.
@@ -57,6 +58,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- A unit assertion makes a reset keep a refused tab; it failed against the code it replaces. Thirty-nine unit assertions.
 - A unit assertion keeps a busy tab out of reuse; it failed against the code it replaces. Thirty-eight unit assertions.
 - A unit assertion separates a slow page from a dead attachment; it failed against the rule it replaces. Thirty-seven unit assertions.
 - A guard assertion watches the same tab twice and requires traffic the second time; it recorded none before the fix. Seventy-three guard assertions.
