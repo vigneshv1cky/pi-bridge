@@ -9,7 +9,8 @@ import { copyVerdict } from '../extension/lib/clipboard.js';
 import { FETCHES, mediaWidth } from '../extension/lib/styleRule.js';
 import { scrubTraffic } from '../redact.mjs';
 import { uploadCheck } from '../uploads.mjs';
-import { watchExtension } from '../stamp.mjs';
+import { watchExtension, stamp } from '../stamp.mjs';
+import WebSocket from 'ws';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -455,6 +456,151 @@ const slowStore = (initial) => {
   fs.rmSync(dir, { recursive: true, force: true });
   check('the watcher ignores the stamp it writes itself, and still hears an edit', afterStamp === 0 && afterEdit === 1,
     JSON.stringify({ afterStamp, afterEdit }));
+}
+
+// ---- the pairing file is not code -------------------------------------------------
+// The server rewrites the pairing file at every start. A watcher that heard it, or a stamp that
+// hashed it, would report a changed extension where nothing changed (2026-12-11).
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-pair-stamp-'));
+  fs.mkdirSync(path.join(root, 'extension', 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'extension', 'background.js'), '// code\n');
+  const hashBefore = stamp(root).build;
+  let fired = 0;
+  const watcher = watchExtension(path.join(root, 'extension'), () => { fired++; }, { debounceMs: 50 });
+  await sleep(300);
+  const base = fired;
+  fs.writeFileSync(path.join(root, 'extension', 'lib', '.pairing.json.123'), '{}');
+  fs.renameSync(path.join(root, 'extension', 'lib', '.pairing.json.123'), path.join(root, 'extension', 'lib', 'pairing.json'));
+  await sleep(400);
+  const heard = fired - base;
+  watcher.close();
+  const hashAfter = stamp(root).build;
+  fs.rmSync(root, { recursive: true, force: true });
+  check('the pairing file changes neither the build stamp nor the watcher', heard === 0 && hashBefore === hashAfter && hashBefore !== 'unknown',
+    JSON.stringify({ heard, hashBefore, hashAfter }));
+}
+
+// ---- the pairing file is the right copy's ----------------------------------------------
+// A copy on a spare port must never write the owner's extension's pairing file, whatever token
+// it holds, or a test run would hand his extension a test token; a copy given a file by name
+// writes its token and port there, readable by the owner alone.
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-pair-'));
+  const real = new URL('../extension/lib/pairing.json', import.meta.url).pathname;
+  const seen = () => (fs.existsSync(real) ? fs.readFileSync(real, 'utf8') + '@' + fs.statSync(real).mtimeMs : 'absent');
+  const realBefore = seen();
+  const named = path.join(home, 'pairing.json');
+  const start = async (extra) => {
+    const env = { ...process.env, HOME: home, PI_BRIDGE_TOKEN: 'pairing-test-token', PI_BRIDGE_WATCH: '0', ...extra };
+    delete env.PI_BRIDGE_HTTP;
+    if (!extra.PI_BRIDGE_PAIRING_FILE) delete env.PI_BRIDGE_PAIRING_FILE;
+    const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+    await sleep(700);
+    child.kill('SIGKILL');
+  };
+  await start({ PI_BRIDGE_PORT: String(await free()) });
+  const realAfter = seen();
+  const namedPort = await free();
+  await start({ PI_BRIDGE_PORT: String(namedPort), PI_BRIDGE_PAIRING_FILE: named });
+  const written = fs.existsSync(named) ? JSON.parse(fs.readFileSync(named, 'utf8')) : null;
+  const mode = fs.existsSync(named) ? (fs.statSync(named).mode & 0o777) : null;
+  fs.rmSync(home, { recursive: true, force: true });
+  check('a copy on a spare port leaves the extension\'s pairing file alone; a copy given a file writes its token and port there, for the owner only',
+    realBefore === realAfter && !!written && written.token === 'pairing-test-token' && written.port === namedPort && mode === 0o600,
+    JSON.stringify({ realUnchanged: realBefore === realAfter, written, mode: mode === null ? null : mode.toString(8) }));
+}
+
+// ---- reloading the extension --------------------------------------------------------
+// A copy on a spare port, with a stand-in extension on its socket, so neither the owner's
+// browser nor his bridge is involved. pi_reload must be refused without confirm, must say when
+// the running worker predates it, must wait for a worker that started after the request and say
+// whether it runs the build on disk, and must say so when no worker comes back.
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-reload-'));
+  const sock = await free();
+  const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(sock), PI_BRIDGE_TOKEN: 'reload-test-token', PI_BRIDGE_WATCH: '0' };
+  delete env.PI_BRIDGE_HTTP;
+  delete env.PI_BRIDGE_PAIRING_FILE;
+  const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  let buf = ''; let n = 0; const waiting = new Map();
+  child.stdout.on('data', (d) => {
+    buf += d; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const m = JSON.parse(line); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } catch { /* not a reply */ }
+    }
+  });
+  const rpc = (method, params) => new Promise((resolve) => { const id = ++n; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  const tool = async (name, args = {}) => {
+    const m = await rpc('tools/call', { name, arguments: args });
+    const c = ((m.result && m.result.content) || [])[0] || {};
+    let body = null; try { body = JSON.parse(c.text); } catch { /* plain text */ }
+    return { body, text: c.text || '', isError: !!(m.result && m.result.isError) };
+  };
+  // the stand-in answers status with its build and start time; what it does with a reload is set per case
+  let mode = 'old';
+  let disk = null;
+  let stampAtRequest = 0;
+  const stampFile = new URL('../extension/lib/build.js', import.meta.url).pathname;
+  const sockets = [];
+  const dial = (startedAt, build) => new Promise((resolve) => {
+    const ws = new WebSocket('ws://127.0.0.1:' + sock, ['pi-bridge.reload-test-token']);
+    sockets.push(ws);
+    ws.on('open', () => resolve(ws));
+    ws.on('error', () => resolve(null));
+    ws.on('message', (raw) => {
+      let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (!msg.id || !msg.command) return;
+      let result = {};
+      if (msg.command.type === 'status') result = { build, startedAt };
+      if (msg.command.type === 'reloadExtension') {
+        if (mode === 'old') result = { error: 'unknown command: reloadExtension' };
+        else {
+          // the stamp a reload would load is the one on disk at this moment; taken for the
+          // returning case only, or the next case's request would overwrite it
+          if (mode === 'returns') stampAtRequest = fs.statSync(stampFile).mtimeMs;
+          result = { reloading: true, build, startedAt };
+          setTimeout(() => {
+            ws.close();
+            if (mode === 'returns') setTimeout(() => dial(Date.now(), disk), 300);
+          }, 100);
+        }
+      }
+      ws.send(JSON.stringify({ id: msg.id, ok: true, result }));
+    });
+  });
+  await sleep(600);
+  await rpc('initialize', {});
+  await dial(Date.now(), 'stale00');
+  await sleep(200);
+  disk = ((await tool('pi_status')).body || {}).onDisk;
+  const unconfirmed = await tool('pi_reload');
+  const old = await tool('pi_reload', { confirm: true });
+  mode = 'returns';
+  // a pause, so the status call's own stamp write cannot fall inside the millisecond the request starts in
+  await sleep(20);
+  const askedAt = Date.now();
+  const back = await tool('pi_reload', { confirm: true });
+  mode = 'silent';
+  const gone = await tool('pi_reload', { confirm: true, timeoutMs: 3000 });
+  child.kill('SIGKILL');
+  for (const ws of sockets) { try { ws.terminate(); } catch { /* closed */ } }
+  fs.rmSync(home, { recursive: true, force: true });
+  check('pi_reload is refused without confirm, and says when the running worker predates it',
+    unconfirmed.isError && (unconfirmed.body || {}).refused === 'reload'
+      && old.isError && (old.body || {}).reloaded === false && /predates pi_reload/.test((old.body || {}).why || ''),
+    JSON.stringify({ unconfirmed: unconfirmed.text.slice(0, 100), old: old.text.slice(0, 140) }));
+  check('pi_reload waits for a worker that started after the request and names its build, and says so when none comes back',
+    !back.isError && (back.body || {}).reloaded === true && back.body.before === 'stale00' && back.body.after === disk && back.body.current === true
+      && gone.isError && (gone.body || {}).reloaded === false && gone.body.waitedMs >= 3000,
+    JSON.stringify({ disk, back: back.text.slice(0, 220), gone: gone.text.slice(0, 160) }));
+  // the worker learns its build from the stamp, so the stamp is rewritten before the reload is
+  // asked for: written after it, a reload straight after an edit loaded the stamp of the old files
+  check('pi_reload rewrites the build stamp before it asks the extension to reload',
+    stampAtRequest >= askedAt, JSON.stringify({ askedAt, stampAtRequest }));
 }
 
 // ---- the retry journal ----------------------------------------------------------

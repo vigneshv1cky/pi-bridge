@@ -2,6 +2,19 @@
 
 Plain record of what changed and why. Dates are the day the change landed.
 
+## Unreleased — 2026-12-11
+
+Commits after the `v0.3.0` tag; the version stays 0.3.0 until a release is cut.
+
+Install
+- The extension reads its token and port from a pairing file the server writes beside it, `extension/lib/pairing.json`, mode 0600 and ignored by git, so the token is no longer pasted into the popup, and a rotated token or a moved port is followed on the next connection attempt. Only the copy that owns the default port writes the file, or a copy given one by name, so a test run on a spare port cannot hand the owner's extension a test token. The build stamp and the extension watcher both ignore it.
+
+Tools
+- `pi_reload` reloads the extension from its files, which only a person at chrome://extensions could do. It waits for a worker that started after the request and reports whether that worker runs the build on disk; it is refused without confirm, while another call is waiting, and, unless forced, while a watch, recording, interception rule or armed upload is active, or while the token sits only in session storage, which a reload clears. A worker that predates the tool says so, and one that does not come back is reported with the manual fix. The build stamp is rewritten before the reload is asked for: the first live run rewrote it afterwards, and a reload straight after an edit was put back reported the build that had just been removed.
+
+Tests
+- Five unit assertions: the pairing file changes neither the stamp nor the watcher; only the right copy writes it; a reload is refused without confirm, names an old worker, proves the new one and reports one that never returns, against a stand-in extension on a spare port; and the stamp is fresh when the reload is asked for. All five failed against the code before the change. Fifty-six unit assertions.
+
 ## 0.3.0 — 2026-12-11
 
 Forty commits after the `v0.2.0` tag, this one included, which sets the version to 0.3.0 in the manifest and the package; everything that reports the version reads it from those two files.

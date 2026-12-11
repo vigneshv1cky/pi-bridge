@@ -25,7 +25,8 @@ export const EXTENSION_DIR = path.join(ROOT, 'extension');
 export function watchExtension(dir, onChange, { debounceMs = 400 } = {}) {
   let timer;
   const watcher = fs.watch(dir, { recursive: true }, (_event, file) => {
-    if (file && /(^|[\\/])build\.js(on)?$/.test(String(file))) return;
+    // the pairing file is rewritten at every server start, with the same content, and is no code
+    if (file && /(^|[\\/])(build\.js(on)?$|\.?pairing\.json)/.test(String(file))) return;
     clearTimeout(timer);
     timer = setTimeout(onChange, debounceMs);
   });
@@ -37,7 +38,7 @@ export function watchExtension(dir, onChange, { debounceMs = 400 } = {}) {
 // Content is what a worker loads, so content is what is stamped.
 export function stamp(root = ROOT) {
   try {
-    const files = execSync("find extension -type f ! -name 'build.json' ! -name 'build.js' | sort", { cwd: root, encoding: 'utf8' })
+    const files = execSync("find extension -type f ! -name 'build.json' ! -name 'build.js' ! -name 'pairing.json' ! -name '.pairing.json*' | sort", { cwd: root, encoding: 'utf8' })
       .split('\n').map((l) => l.trim()).filter(Boolean);
     const hash = crypto.createHash('sha1');
     for (const f of files) hash.update(f).update(fs.readFileSync(path.join(root, f)));

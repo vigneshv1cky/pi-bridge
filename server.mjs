@@ -45,6 +45,27 @@ let nextId = 1;
 
 const TOKEN = process.env.PI_BRIDGE_TOKEN || DEFAULT_TOKEN;
 
+// The pairing file: the token and port of the copy that owns the socket, written beside the
+// extension's code so the extension reads them itself (2026-12-11). It replaces pasting the token
+// into the popup, and it outlives a reload, which clears the session storage the popup's copy
+// sits in. Only a copy on the default port writes the extension's own file, so a test copy on a
+// spare port can never hand the owner's extension a test token; any other file is named
+// explicitly. Written whole and renamed into place, so the extension never reads half of it.
+const PAIRING_FILE = process.env.PI_BRIDGE_PAIRING_FILE
+  || (PORT === 8791 ? path.join(EXTENSION_DIR, 'lib', 'pairing.json') : null);
+function writePairing() {
+  if (!PAIRING_FILE) return;
+  const tmp = path.join(path.dirname(PAIRING_FILE), '.pairing.json.' + process.pid);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ token: TOKEN, port: PORT }) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, PAIRING_FILE);
+    fs.chmodSync(PAIRING_FILE, 0o600);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* nothing written */ }
+    process.stderr.write('cannot write the pairing file ' + PAIRING_FILE + ': ' + e.message + '\n');
+  }
+}
+
 // only the extension presenting the shared token may drive the browser
 const verifyClient = ({ req }, done) => {
     // a web page always sends an Origin on a WebSocket handshake; the extension sends its
@@ -113,6 +134,8 @@ function openSocket() {
   const server = new WebSocketServer({ host: '127.0.0.1', port: PORT, verifyClient, handleProtocols });
   server.on('error', onSocketError);
   server.on('connection', onConnection);
+  // the copy that holds the socket is the one the extension must pair with
+  server.on('listening', writePairing);
   return server;
 }
 let wss = openSocket();
@@ -130,6 +153,7 @@ function takeOver() {
       next.on('connection', onConnection);
       wss = next;
       proxyTo = null;
+      writePairing();
       process.stderr.write('pi-bridge took over the socket: the instance that held it has gone\n');
       resolve(true);
     });
@@ -180,6 +204,9 @@ const TOOLS = [
   { name: 'pi_navigate', description: 'Open a URL in its own window without taking focus. Reuses an idle tab when one is free, though what that reuse saves is unmeasured: the benchmark navigates to a distinct URL every time, so the shortcut is never timed.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' },
       wait: { type: 'string', enum: ['loading', 'interactive', 'complete'], description: 'loading returns as soon as the request is committed, which is enough for reading text' } }, required: ['url'] } },
+  { name: 'pi_reload', description: 'Reload the Pi Bridge extension from its files on disk, so a change to extension/ takes effect without anyone at chrome://extensions. Waits for the new worker to connect and reports whether it started after the request and runs the build on disk. A reload ends every attachment, and any watch, recording, interception rule or armed upload: with one of those active it needs force as well as confirm.',
+    inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' }, force: { type: 'boolean' },
+      timeoutMs: { type: 'number', description: 'how long to wait for the new worker, 20000 by default, between 3000 and 60000' } } } },
   { name: 'pi_status', description: 'Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a site for an empty result.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'pi_json', description: 'Catch the JSON a page fetches for itself. Usually cleaner than scraping markup: fields arrive labelled and layout changes do not break it.',
@@ -537,7 +564,7 @@ async function callTool(name, args = {}) {
 
 async function callToolInner(name, args = {}) {
   const type = COMMAND[name];
-  const HANDLED_HERE = ['pi_status', 'pi_record_start', 'pi_record_stop', 'pi_frame', 'pi_gif',
+  const HANDLED_HERE = ['pi_status', 'pi_reload', 'pi_record_start', 'pi_record_stop', 'pi_frame', 'pi_gif',
                         'pi_snapshot', 'pi_diff'];
   if (type === undefined && !HANDLED_HERE.includes(name)) {
     return { content: [{ type: 'text', text: `unknown tool ${name}` }], isError: true };
@@ -579,9 +606,60 @@ async function callToolInner(name, args = {}) {
     return { content: [{ type: 'text', text: JSON.stringify({
       connected, port: PORT, uptimeSec: Math.round((Date.now() - STARTED) / 1000),
       onDisk: now.build, extensionFiles: now.files, running,
-      ...(stale ? { staleBuild: true, fix: 'reload Pi Bridge from chrome://extensions: the worker predates the files on disk' } : {}),
+      ...(stale ? { staleBuild: true, fix: 'call pi_reload with confirm: true, or reload Pi Bridge from chrome://extensions: the worker predates the files on disk' } : {}),
       extension: remote || 'no status reply',
     }) }] };
+  }
+  if (name === 'pi_reload') {
+    // The extension reloads itself, which until 2026-12-11 only a person at chrome://extensions
+    // could do, and the server waits for the new worker. A reload is proved by a worker that
+    // started after the request and runs the build on disk, never by the request having gone out.
+    const answer = (body, isError) => ({ content: [{ type: 'text', text: JSON.stringify(body) }], ...(isError ? { isError: true } : {}) });
+    if (args.confirm !== true) {
+      return answer({ refused: 'reload', why: 'a reload restarts the extension: its attachments end, and so does any watch, recording, interception rule or armed upload',
+        fix: 'call again with confirm: true' }, true);
+    }
+    if (!extension || extension.readyState !== 1) {
+      return answer({ reloaded: false, why: 'the extension is not connected, so it cannot be asked to reload', fix: 'reload Pi Bridge from chrome://extensions' }, true);
+    }
+    // the reload drops whatever the worker is in the middle of, including another caller's command
+    if (waiting.size) {
+      return answer({ refused: 'reload', why: 'another call is still waiting for the extension, and a reload would drop its answer', fix: 'call again once it has answered' }, true);
+    }
+    // the worker learns its build from the stamp file, so the stamp must describe the files the
+    // reload is about to load; rewritten afterwards, a reload straight after an edit loaded the
+    // stamp of the files as they were before it (2026-12-11)
+    writeStamp();
+    const requestedAt = Date.now();
+    const before = extension;
+    const r = await send({ type: 'reloadExtension', force: args.force === true }, 10000);
+    const res = (r && r.result) || {};
+    if (res.error && /unknown command/.test(String(res.error))) {
+      return answer({ reloaded: false, why: 'the running extension predates pi_reload, so it cannot reload itself',
+        fix: 'reload Pi Bridge from chrome://extensions once; after that, pi_reload does it' }, true);
+    }
+    const refusal = innerRefusal(r);
+    if (!r.ok || refusal || res.reloading !== true) {
+      return answer({ reloaded: false, ...(res.refused ? res : {}), why: (refusal && refusal.why) || r.error || res.why || 'the extension did not agree to reload' }, true);
+    }
+    const timeoutMs = Math.max(3000, Math.min(60000, Number(args.timeoutMs) || 20000));
+    let after = null;
+    while (!after && Date.now() - requestedAt < timeoutMs) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (!extension || extension === before || extension.readyState !== 1) continue;
+      const s = await send({ type: 'status' }, 5000);
+      if (s.ok && s.result && Number(s.result.startedAt) >= requestedAt) after = s.result;
+    }
+    writeStamp();
+    if (!after) {
+      return answer({ reloaded: false, waitedMs: Date.now() - requestedAt, before: res.build || null,
+        why: 'no worker that started after the request connected in time',
+        fix: 'reload Pi Bridge from chrome://extensions; a badge showing ! means the worker has no token' }, true);
+    }
+    const current = after.build === BUILD.build;
+    return answer({ reloaded: true, ms: Date.now() - requestedAt, before: res.build || null, after: after.build, onDisk: BUILD.build, current,
+      startedAt: after.startedAt, tokenSource: after.tokenSource || null,
+      ...(current ? {} : { why: 'the new worker runs a different build from the files on disk: they changed during the reload, or a module failed to load' }) }, !current);
   }
   if (name === 'pi_snapshot') {
     const label = String(args.name || 'default');
@@ -953,7 +1031,7 @@ if (process.env.PI_BRIDGE_WATCH !== '0') {
       // blanking and reset that came first closed his tabs and raised a "leave site?"
       // prompt while it did. Say what changed and let him choose the moment.
       writeStamp();
-      process.stderr.write('extension changed: reload Pi Bridge from chrome://extensions to activate it\n');
+      process.stderr.write('extension changed: call pi_reload, or reload Pi Bridge from chrome://extensions, to activate it\n');
     });
   } catch (e) {
     process.stderr.write('cannot watch the extension folder: ' + e.message + '\n');
@@ -967,4 +1045,6 @@ process.stdin.on('end', () => { if (sawClientInput) process.exit(0); });
 process.stdin.on('close', () => { if (sawClientInput) process.exit(0); });
 
 process.stderr.write(`pi-bridge mcp ready on port ${PORT}\n`);
-process.stderr.write(`paste this into the extension popup: ${path.join(os.homedir(), '.pi-bridge', 'token')}${String.fromCharCode(10)}`);
+process.stderr.write(PAIRING_FILE
+  ? `the extension reads its token from ${PAIRING_FILE}${String.fromCharCode(10)}`
+  : `paste this into the extension popup: ${path.join(os.homedir(), '.pi-bridge', 'token')}${String.fromCharCode(10)}`);
