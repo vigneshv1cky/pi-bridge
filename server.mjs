@@ -381,7 +381,7 @@ const TOOLS = [
       limit: { type: 'number', description: 'cap on a returned string, 20000 by default' },
       confirm: { type: 'boolean', description: 'required for the main world' },
       tabId: { type: 'number' } }, required: ['code'] } },
-  { name: 'pi_dialogs', description: 'What the pages Pi drove tried to ask, and what the bridge answered: a beforeunload is accepted so a navigation is not stopped by a "leave site?" prompt, an alert, confirm or prompt is dismissed. Use clear to empty the log.',
+  { name: 'pi_dialogs', description: 'What the pages Pi drove tried to ask, and what the bridge answered: a beforeunload is accepted so a navigation is not stopped by a "leave site?" prompt, an alert, confirm or prompt is dismissed. Each session lists the dialogs its own tabs raised. Use clear to empty that list.',
     inputSchema: { type: 'object', properties: { clear: { type: 'boolean' } } } },
   { name: 'pi_read_selection', description: 'Read the text an app can copy, for the ones that paint their content and expose nothing to extraction: select in the app, run its own Copy, and return the clipboard. Google Sheets takes a range (A1:C20) and returns tab-separated cells; a Docs document is selected whole. It replaces whatever the owner had on the clipboard.',
     inputSchema: { type: 'object', properties: {

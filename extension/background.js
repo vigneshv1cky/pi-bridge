@@ -411,21 +411,26 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 // "leave site?" prompt in front of the owner. The bridge answers it on the tab it drove:
 // a beforeunload is accepted (leave, which is what the caller asked for), and an alert,
 // confirm or prompt is dismissed and recorded.
+// Each entry keeps the session whose tab raised it, and a session lists only its own: the log was
+// one list, so every session read the dialogs of every other session's pages (2026-12-11). A tab
+// outside the record has no known session, and its entries stay visible to every session.
 const dialogLog = [];
+const DIALOG_KEEP = 100;
+const dialogOwner = (tabId) => (opened.has(tabId) ? sessionOf(tabId) : null);
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method !== 'Page.javascriptDialogOpening') return;
   // attached, not merely opened: a tab driven by explicit id is still one whose prompt
   // must not reach the owner, and a skipped tab is recorded rather than passed over
   if (!attachedTabs.has(source.tabId) && !opened.has(source.tabId)) {
-    dialogLog.push({ tabId: source.tabId, kind: params.type || 'alert', skipped: true, at: Date.now() });
-    if (dialogLog.length > 20) dialogLog.shift();
+    dialogLog.push({ tabId: source.tabId, session: dialogOwner(source.tabId), kind: params.type || 'alert', skipped: true, at: Date.now() });
+    if (dialogLog.length > DIALOG_KEEP) dialogLog.shift();
     return;
   }
   const kind = params.type || 'alert';
   const accept = kind === 'beforeunload';
-  dialogLog.push({ tabId: source.tabId, kind, message: String(params.message || '').slice(0, 160), at: Date.now(), accepted: accept });
-  if (dialogLog.length > 20) dialogLog.shift();
+  dialogLog.push({ tabId: source.tabId, session: dialogOwner(source.tabId), kind, message: String(params.message || '').slice(0, 160), at: Date.now(), accepted: accept });
+  if (dialogLog.length > DIALOG_KEEP) dialogLog.shift();
   cdp({ tabId: source.tabId }, 'Page.handleJavaScriptDialog', { accept }).catch(() => undefined);
 });
 
@@ -1483,8 +1488,13 @@ async function handle(cmd) {
       return { tabId: id, ok: true, app, copied: copy, chars: text.length, text: text.slice(0, cmd.limit || 20000) };
     }
     case 'dialogs': {
-      if (cmd.clear) { dialogLog.length = 0; return { cleared: true, dialogs: [] }; }
-      return { dialogs: dialogLog.slice(-20), note: 'beforeunload is accepted, everything else dismissed' };
+      // a session reads and clears the dialogs its own tabs raised, and those of tabs no session owns
+      const mine = (d) => d.session == null || d.session === (cmd.piSession || DEFAULT_SESSION);
+      if (cmd.clear) {
+        for (let i = dialogLog.length - 1; i >= 0; i--) if (mine(dialogLog[i])) dialogLog.splice(i, 1);
+        return { cleared: true, dialogs: [] };
+      }
+      return { dialogs: dialogLog.filter(mine).slice(-20).map(({ session, ...d }) => d), note: 'beforeunload is accepted, everything else dismissed' };
     }
     case 'metrics': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));

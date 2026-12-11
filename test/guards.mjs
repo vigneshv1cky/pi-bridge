@@ -900,6 +900,19 @@ check('a comparison reports a visible line that appeared and leaves hidden text 
   !r.isError && addedNow.some((x) => /a visible line added/.test(x)) && !addedNow.some((x) => /nobody can see/.test(x)), JSON.stringify(addedNow).slice(0, 200));
 // ---- end a comparison reads what a person sees ----
 
+// ---- a session's dialogs are its own ----
+// the dialog log was one list, so every session read the dialogs of every other session's pages (2026-12-11)
+extraPages.set('/dialog-say.html', `<!doctype html><html><body><button id="say" type="button" onclick="alert('raised in the other session ${process.pid}')" style="padding:12px">Say</button></body></html>`);
+await call('pi_navigate', { url: base + 'dialog-say.html', wait: 'complete' }, OTHER);
+await call('pi_click', { selector: '#say' }, OTHER);
+await new Promise((res) => setTimeout(res, 400));
+const saidThere = (x) => ((x.raw && x.raw.dialogs) || []).some((d) => /raised in the other session/.test(d.message || ''));
+const otherSees = saidThere(await call('pi_dialogs', {}, OTHER));
+const suiteSees = saidThere(await call('pi_dialogs', {}));
+check('a session lists the dialogs its own tabs raised, never another session\'s', otherSees && !suiteSees, JSON.stringify({ otherSees, suiteSees }));
+await call('pi_close_all', {}, OTHER);
+// ---- end a session's dialogs are its own ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)
