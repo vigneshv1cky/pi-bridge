@@ -874,6 +874,20 @@ check('an instruction that appears after a snapshot is flagged in the comparison
   whereOf(r).some((w) => /^added\[\d+\]$/.test(w)) && !!(r.raw && r.raw.provenance), JSON.stringify({ where: whereOf(r), reply: r.text.slice(0, 140) }));
 // ---- end page words in every reply ----
 
+// ---- a comparison belongs to its session ----
+// two sessions taking a snapshot under one name replaced each other's, and the comparison then
+// read the other session's tab and reported its page (2026-12-11)
+const SNAP = 'shared-' + process.pid;
+await call('pi_navigate', { url: base + '?snap-mine=1', wait: 'complete' });
+await call('pi_snapshot', { name: SNAP });
+await call('pi_navigate', { url: base + '?snap-other=1', wait: 'complete' }, OTHER);
+await call('pi_snapshot', { name: SNAP }, OTHER);
+r = await call('pi_diff', { name: SNAP });
+check('a comparison uses its own session\'s snapshot, never another session\'s of the same name',
+  !r.isError && /snap-mine/.test(String(r.raw.url || '')), r.text.slice(0, 160));
+await call('pi_close_all', {}, OTHER);
+// ---- end a comparison belongs to its session ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)

@@ -88,7 +88,11 @@ let proxyTo = null;   // set when another instance already owns the extension
 // A recording is frames on disk plus the times they were painted. The video is
 // assembled from those times, so a frame count means something.
 let recording = null;  // { session, dir, frames: [{ i, file, ts, takenAt, w, h }] }
-const snapshots = new Map();  // label -> page text taken before an action
+// session and name -> page text taken before an action. A snapshot belongs to the session that took
+// it: two sessions using one name replaced each other's, and a comparison then read the other
+// session's tab and reported its page (2026-12-11)
+const snapshots = new Map();
+const snapshotKey = (args, label) => (args.piSession || 'default') + '\u0000' + label;
 
 function frameFile(dir, i) { return path.join(dir, 'frame-' + String(i).padStart(5, '0') + '.jpg'); }
 
@@ -387,7 +391,7 @@ const TOOLS = [
       limit: { type: 'number' }, tabId: { type: 'number' } } } },
   { name: 'pi_metrics', description: 'Performance counters for the page: task time, script time, layout and style recalculations, node count, heap. Take it before and after an action to see what that action cost.',
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
-  { name: 'pi_snapshot', description: 'Remember the visible text of the page under a name, so the next action can be checked against it.',
+  { name: 'pi_snapshot', description: 'Remember the visible text of the page under a name, so the next action can be checked against it. A name belongs to the session that used it, so another agent\'s snapshot of the same name is a different one.',
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' } } } },
   { name: 'pi_diff', description: 'Compare the page with a snapshot: the lines that appeared and the lines that vanished. Refuses when the tab has left the page the snapshot was taken on, because a diff across two pages describes nothing.',
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, tabId: { type: 'number' },
@@ -746,14 +750,14 @@ async function callToolInner(name, args = {}) {
         fix: 'check the tab and try again' }) }], isError: true };
     }
     // the tab and its address are kept: a diff against a different page is fiction
-    snapshots.set(label, { lines, at: Date.now(), tabId: (r.result && r.result.tabId) || args.tabId || null,
+    snapshots.set(snapshotKey(args, label), { lines, at: Date.now(), tabId: (r.result && r.result.tabId) || args.tabId || null,
       url: (r.result && r.result.url) || null });
     return { content: [{ type: 'text', text: JSON.stringify({ saved: label, lines: lines.length,
       note: 'pi_diff compares the page against this' }) }] };
   }
   if (name === 'pi_diff') {
     const label = String(args.name || 'default');
-    const before = snapshots.get(label);
+    const before = snapshots.get(snapshotKey(args, label));
     if (!before) return { content: [{ type: 'text', text: 'no snapshot called ' + label + ': call pi_snapshot first' }], isError: true };
     const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, plain: true, withUrl: true, piSession: args.piSession });
     const whyText = innerRefusal(r);
