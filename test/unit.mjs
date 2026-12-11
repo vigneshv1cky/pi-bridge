@@ -334,6 +334,53 @@ const slowStore = (initial) => {
     JSON.stringify({ whileHeld: whileHeld.text.slice(0, 120), afterExit: afterExit.text.slice(0, 120) }));
 }
 
+// ---- an encode beside the server --------------------------------------------------
+// A copy on a spare port, with a home folder and a recordings root of its own, converts a
+// four-second clip to a GIF, and a status call is sent 300 ms in: it must be answered before the
+// conversion ends. A synchronous ffmpeg held every other call for as long as it worked (low
+// finding, 2026-12-10).
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-encode-'));
+  const recRoot = path.join(home, 'rec');
+  const dir = path.join(recRoot, 'clip');
+  fs.mkdirSync(dir, { recursive: true });
+  let made = true;
+  try {
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=30', '-t', '4',
+      '-pix_fmt', 'yuv420p', path.join(dir, 'recording.mp4')], { stdio: 'ignore' });
+  } catch { made = false; }
+  if (!made) {
+    check('a call made during a GIF conversion is answered before the conversion ends', false, 'ffmpeg is needed for this check and did not run');
+  } else {
+    const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(await free()), PI_BRIDGE_TOKEN: 'encode-test',
+      PI_BRIDGE_WATCH: '0', PI_BRIDGE_RECORD_ROOT: recRoot };
+    delete env.PI_BRIDGE_HTTP;
+    const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let buf = ''; let n = 0; const waiting = new Map();
+    child.stdout.on('data', (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        try { const m = JSON.parse(line); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w({ m, at: Date.now() }); } } catch { /* not a reply */ }
+      }
+    });
+    const rpc = (method, params) => new Promise((resolve) => { const id = ++n; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+    await sleep(600);
+    await rpc('initialize', {});
+    const gif = rpc('tools/call', { name: 'pi_gif', arguments: { dir, fps: 50, width: 1600 } });
+    await sleep(300);
+    const status = await rpc('tools/call', { name: 'pi_status', arguments: {} });
+    const done = await gif;
+    child.kill('SIGKILL');
+    const gifText = (((done.m.result && done.m.result.content) || [])[0] || {}).text || '';
+    check('a call made during a GIF conversion is answered before the conversion ends',
+      !(done.m.result && done.m.result.isError) && /"gif"/.test(gifText) && status.at < done.at,
+      JSON.stringify({ statusBeforeGifByMs: done.at - status.at, gif: gifText.slice(0, 100) }));
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+}
+
 // ---- the shell helper ------------------------------------------------------------
 // pb runs against a stand-in door on a spare port, with a home folder of its own, so neither the
 // owner's token nor his bridge is involved. A shim in front of curl records the arguments curl

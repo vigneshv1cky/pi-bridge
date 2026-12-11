@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { writeStamp as writeBuildStamp, watchExtension, EXTENSION_DIR } from './stamp.mjs';
 import { createJournal } from './journal.mjs';
 import { scrubTraffic } from './redact.mjs';
@@ -503,6 +503,31 @@ function writeStamp() { BUILD = writeBuildStamp(); }
 const STARTED = Date.now();
 const seenGroupIds = new Set();
 
+// ffmpeg runs beside the server, never inside its turn. A synchronous child held the event loop for
+// as long as an encode took, so every other call — a status check, another session's click —
+// waited behind it (2026-12-11). A folder being encoded is remembered, so a GIF is not cut from a
+// video that is still being written.
+const encoding = new Set();
+function ffmpeg(args, dir) {
+  return new Promise((resolve) => {
+    const key = path.resolve(dir);
+    let stderr = '';
+    let child;
+    try {
+      child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (e) {
+      resolve({ status: null, stderr: String((e && e.message) || e) });
+      return;
+    }
+    encoding.add(key);
+    const done = (status, extra) => { encoding.delete(key); resolve({ status, stderr: stderr + (extra || '') }); };
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    child.on('error', (e) => done(null, String((e && e.message) || e)));
+    child.on('close', (status) => done(status));
+  });
+}
+
 async function callTool(name, args = {}) {
   // the journal wraps the whole call: seven tools are answered in this process and used to
   // return before it, so a key did nothing for exactly the calls with no side effect
@@ -663,9 +688,9 @@ async function callToolInner(name, args = {}) {
     fs.writeFileSync(path.join(rec.dir, 'frames.txt'), lines.join('\n') + '\n');
     fs.writeFileSync(path.join(rec.dir, 'index.json'), JSON.stringify(frames.map(({ i, ts, takenAt, w, h, file }) => ({ i, ts, takenAt, w, h, file })), null, 1));
     const video = path.join(rec.dir, 'recording.mp4');
-    const ff = spawnSync('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', path.join(rec.dir, 'frames.txt'),
+    const ff = await ffmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', path.join(rec.dir, 'frames.txt'),
       '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-fps_mode', 'cfr', '-r', '60',
-      '-pix_fmt', 'yuv420p', '-movflags', '+faststart', video], { encoding: 'utf8' });
+      '-pix_fmt', 'yuv420p', '-movflags', '+faststart', video], rec.dir);
     const stalls = gaps.map((g, i) => ({ gapMs: Math.round(g), afterFrame: i + 1 })).filter((x) => x.gapMs > 100).slice(0, 8);
     const worst = gaps.length ? Math.round(Math.max(...gaps)) : 0;
     const out = { ...summary, clock, video: ff.status === 0 ? video : undefined,
@@ -684,14 +709,17 @@ async function callToolInner(name, args = {}) {
     if (args.name && !/^[a-zA-Z0-9_-]+$/.test(args.name)) {
       return { content: [{ type: 'text', text: JSON.stringify({ refused: 'name', name: args.name, why: 'letters, digits, dash and underscore only' }) }], isError: true };
     }
+    if (encoding.has(path.resolve(dir))) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'gif', dir, why: 'the video in that folder is still being encoded', fix: 'call again once pi_record_stop has answered' }) }], isError: true };
+    }
     const src = path.join(dir, 'recording.mp4');
     if (!fs.existsSync(src)) return { content: [{ type: 'text', text: 'no recording.mp4 in ' + dir }], isError: true };
     const out = path.join(dir, (args.name || 'recording') + '.gif');
     const fps = Math.max(2, Math.min(50, args.fps || 20));
     const width = Math.max(160, Math.min(1600, args.width || 720));
-    const ff = spawnSync('ffmpeg', ['-y', '-i', src, '-vf',
+    const ff = await ffmpeg(['-y', '-i', src, '-vf',
       `fps=${fps},scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3`,
-      '-loop', '0', out], { encoding: 'utf8' });
+      '-loop', '0', out], dir);
     if (ff.status !== 0) return { content: [{ type: 'text', text: 'ffmpeg failed: ' + String(ff.stderr || '').slice(-300) }], isError: true };
     const bytes = fs.statSync(out).size;
     return { content: [{ type: 'text', text: JSON.stringify({ gif: out, bytes, fps, width,
