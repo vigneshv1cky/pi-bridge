@@ -2832,39 +2832,31 @@ async function handle(cmd) {
     case 'screenshot': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
       const tab = await chrome.tabs.get(id);
-      // a capture reads the active tab, and activating is what puts it on screen: a tab outside
-      // Pi's window is left where it is and the call fails, rather than taking the owner's tab
+      // a tab outside Pi's window is the owner's, and is not captured
       if (agentWindow === undefined || tab.windowId !== agentWindow) {
-        return { refused: 'not-my-window', tabId: id, why: 'the capture needs the tab active, and that tab is not in Pi\'s window' };
+        return { refused: 'not-my-window', tabId: id, why: 'that tab is not in Pi\'s window' };
       }
-      if (cmd.fullPage) {
-        if (!tab.active) { await chrome.tabs.update(id, { active: true }); await new Promise(r => setTimeout(r, 250)); }
-        const shotData = await withDebugger(id, async (target) => {
-          const m = await cdp(target, 'Page.getLayoutMetrics');
-          const size = m.cssContentSize || m.contentSize;
-          const height = Math.min(Math.ceil(size.height), cmd.maxHeight || 12000);
-          const img = await cdp(target, 'Page.captureScreenshot', {
-            format: 'jpeg', quality: 70, captureBeyondViewport: true,
-            clip: { x: 0, y: 0, width: Math.ceil(size.width), height, scale: cmd.scale || 0.45 },
-          });
-          return 'data:image/jpeg;base64,' + img.data;
-        });
-        return { dataUrl: shotData, fullPage: true };
-      }
-      if (!tab.active) await chrome.tabs.update(id, { active: true });
+      // The tab's own picture, through the debugger, as the look, annotate and sweep tools take
+      // theirs: it renders a background tab for the capture, so nothing is brought to the front.
+      // Until 2026-12-11 the tab was made the visible one and the window captured, so two sessions
+      // capturing at once could each be handed what the other had just brought forward, and a
+      // capture took the visible tab from another session's recording.
       lastUsed.set(id, Date.now());
-      // an unfocused window sometimes refuses readback, so try it a few times, then use the debugger
-      for (let attempt = 0; attempt < 4; attempt++) {
-        try {
-          const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 80 });
-          if (dataUrl) return { dataUrl };
-        } catch { await new Promise(r => setTimeout(r, 120 * (attempt + 1))); }
-      }
       const shotData = await withDebugger(id, async (target) => {
-        const img = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+        if (!cmd.fullPage) {
+          const img = await cdp(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+          return 'data:image/jpeg;base64,' + img.data;
+        }
+        const m = await cdp(target, 'Page.getLayoutMetrics');
+        const size = m.cssContentSize || m.contentSize;
+        const height = Math.min(Math.ceil(size.height), cmd.maxHeight || 12000);
+        const img = await cdp(target, 'Page.captureScreenshot', {
+          format: 'jpeg', quality: 70, captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width: Math.ceil(size.width), height, scale: cmd.scale || 0.45 },
+        });
         return 'data:image/jpeg;base64,' + img.data;
       });
-      return { dataUrl: shotData };
+      return { dataUrl: shotData, ...(cmd.fullPage ? { fullPage: true } : {}) };
     }
     case 'tabs': {
       // a session lists its own tabs; all lists every session's, each named, so a caller can see who else is working

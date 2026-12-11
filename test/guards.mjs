@@ -30,7 +30,7 @@ async function call(name, args = {}, session = GUARD_SESSION) {
   const c = (json.content || [])[0] || {};
   let body = c.text || '';
   try { body = JSON.parse(body); } catch { /* plain text is fine */ }
-  return { raw: body, text: c.text || '', isError: !!json.isError, type: c.type };
+  return { raw: body, text: c.text || '', isError: !!json.isError, type: c.type, data: c.data || '' };
 }
 
 function check(name, ok, detail) {
@@ -732,6 +732,20 @@ const theirStop = await call('pi_record_stop', {}, OTHER);
 check('this session cannot stop another session\'s recording',
   !theirRec.isError && myStop.isError && myStop.raw.refused === 'record' && !theirStop.isError,
   JSON.stringify({ start: theirRec.text.slice(0, 80), mine: myStop.text.slice(0, 100), theirs: theirStop.text.slice(0, 100) }));
+// screenshots from two sessions at once: each is its own tab's picture, and neither changes which
+// tab Pi's window shows. Until 2026-12-11 a screenshot brought its tab to the front and captured
+// the window, so two at once could each be handed the page the other had just brought forward
+const shotA = (await call('pi_navigate', { url: base + '?shot-a=1' })).raw.tabId;
+const shotB = (await call('pi_navigate', { url: base + 'inner.html?shot-b=1' }, OTHER)).raw.tabId;
+await new Promise((res) => setTimeout(res, 400));
+const frontNow = async () => (((await call('pi_tabs', { all: true })).raw.tabs || []).find((x) => x.active) || {}).id;
+const frontBefore = await frontNow();
+const [imgA, imgB] = await Promise.all([call('pi_screenshot', { tabId: shotA }), call('pi_screenshot', { tabId: shotB }, OTHER)]);
+const frontAfter = await frontNow();
+const urlOf = (x) => String(x.data || '');
+check('two sessions\' screenshots at once are each their own page, and the visible tab stays where it was',
+  frontBefore !== undefined && frontAfter === frontBefore && urlOf(imgA).length > 10000 && urlOf(imgB).length > 10000 && urlOf(imgA) !== urlOf(imgB),
+  JSON.stringify({ frontBefore, frontAfter, shotA, shotB, a: urlOf(imgA).length, b: urlOf(imgB).length, aErr: imgA.isError ? imgA.text.slice(0, 80) : undefined }));
 const otherClose = await call('pi_close_all', {}, OTHER);
 const otherLeft = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).length;
 check('the other session\'s own close-all removes its tab', !otherClose.isError && otherLeft === 0, otherClose.text.slice(0, 160));
