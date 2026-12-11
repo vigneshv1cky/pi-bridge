@@ -121,6 +121,16 @@ export function pickDefaultTab({ lastUsed, opened, tabs = [], agentWindow, piGro
   return best;
 }
 
+// A tab idle long enough to be reused for another page, and nothing still attached to it. A watch,
+// a recording, an interception rule or an armed upload belongs to the tab rather than the page,
+// so until 2026-12-10 a tab reused for another page carried it there: requests on the new page
+// failed by the old rule, and a watch mixed two pages under one tab.
+//   busy  the ids of tabs something is still attached to
+export function pickIdleTab({ tabs = [], opened, lastUsed, now, idleMs, busy }) {
+  return tabs.find((t) => t.id && opened.has(t.id) && !(busy && busy.has(t.id))
+    && now - (lastUsed.get(t.id) || 0) >= idleMs);
+}
+
 // What close-all may close: the tabs in the record and in Pi's group, never the keeper, and only
 // where they still sit in Pi's window or in Pi's group. A recorded tab anywhere else was moved out
 // by the owner, or carries a number Chrome has given to someone else; either way it is not Pi's to

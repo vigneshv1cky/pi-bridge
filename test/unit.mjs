@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -143,6 +143,16 @@ const slowStore = (initial) => {
   const pick = pickDefaultTab({ lastUsed: new Map([[5, 200], [6, 100]]), opened: new Set([5, 6]),
     tabs: [{ id: 5, windowId: 900, groupId: -1 }, { id: 6, windowId: 100, groupId: 3 }], agentWindow: 100, piGroupId: 3 });
   check('a call naming no tab skips a recorded tab the owner has taken into his own window', pick === 6, String(pick));
+}
+
+// ---- reusing an idle tab -----------------------------------------------------------
+// A watch, a recording, an interception rule or an armed upload belongs to the tab, not the page,
+// so a tab reused for another page carried it there.
+{
+  const pick = pickIdleTab({ tabs: [{ id: 1 }, { id: 2 }], opened: new Set([1, 2]), lastUsed: new Map([[1, 0], [2, 0]]),
+    now: 200000, idleMs: 120000, busy: new Set([1]) });
+  check('an idle tab with a watch, a recording, a rule or an armed upload on it is not reused',
+    !!pick && pick.id === 2, JSON.stringify(pick));
 }
 
 // ---- closing one tab -------------------------------------------------------------

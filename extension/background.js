@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
@@ -277,11 +277,22 @@ async function groupIt(tabId) {
   }
 }
 
+// the tabs something is still attached to: a debugger owner (a watch, a recording, interception),
+// an interception rule, which outlives its attachment, an armed file chooser, the watch and the
+// recording themselves
+function busyTabs() {
+  const busy = new Set(owners.keys());
+  for (const r of interceptRules) if (typeof r.tabId === 'number') busy.add(r.tabId);
+  if (pendingChooser && typeof pendingChooser.tabId === 'number') busy.add(pendingChooser.tabId);
+  if (watched && typeof watched.tabId === 'number') busy.add(watched.tabId);
+  if (recording && typeof recording.tabId === 'number') busy.add(recording.tabId);
+  return busy;
+}
+
 async function idleTab() {
   if (agentWindow === undefined) return undefined;
-  const now = Date.now();
   const tabs = await chrome.tabs.query({ windowId: agentWindow });
-  return tabs.find(t => t.id && opened.has(t.id) && now - (lastUsed.get(t.id) || 0) >= IDLE_MS);
+  return pickIdleTab({ tabs, opened, lastUsed, now: Date.now(), idleMs: IDLE_MS, busy: busyTabs() });
 }
 
 const LOCAL_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
