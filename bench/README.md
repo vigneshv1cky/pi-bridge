@@ -89,14 +89,11 @@ build, another page, or a page with a hundred times as many nodes. Compare them
 against a later run on the same machine and the same bridge build, not against a
 published figure.
 
-The screenshot row deserves its own sentence: Chrome allows two viewport
-captures per second. In a back-to-back burst, the call after the second within a
-second pays the tool's retry ladder of roughly 1.2 seconds before its debugger
-fallback, so one call in every three pays the stall and the two between it return
-on the fast path. The note beside that row in each result file lists that run's
-nine samples, so the pattern is checked against the numbers rather than taken on
-trust. The median is the fast path; all samples are in the JSON. `pi_look` captures
-through the debugger directly and does not pay this cap.
+Since 2026-12-11, `pi_screenshot` captures directly through the debugger like
+`pi_look`, so it no longer hits Chrome's two-captures-per-second limit or pays
+the 1.2-second retry ladder that earlier runs showed. The note beside that row
+in each result file still lists all nine samples so any stall remains visible in
+the numbers rather than hidden behind the median.
 
 ## Results
 

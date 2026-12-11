@@ -2,6 +2,16 @@
 
 Plain record of what changed and why. Dates are the day the change landed.
 
+## Unreleased — 2026-12-11
+
+Commits after the `v0.4.0` tag; the version stays 0.4.0 until a release is cut.
+
+Documents
+- Corrected seven documentation discrepancies found in an audit after 0.4.0: `README.md` now lists two tab-activating paths (recording and watching a URL in Pi's window) rather than three (screenshots moved to the debugger), updates the opening benchmark date to 2026-12-11, the local-handler count from seven to eight (also in `server.mjs`), the screenshot prose figures to 55.8 ms max / 49.5 ms median, the bulk-reader description in `server.mjs` to 135.2 ms, and the build-stamp row to include `pi_reload`; `bench/README.md` and `bench/bench.mjs` drop the obsolete two-captures-per-second retry-ladder note; and `extension/popup.html` notes automatic pairing via `extension/lib/pairing.json` before the manual fallback.
+
+Tests
+- Re-ran the 60 s two-session concurrency test (`test/concurrency.mjs`) on 0.4.0 (build `c7c692d`): 245 and 246 rounds (median 247–248 ms), zero wrong tab, zero lost clicks or keys, zero wrong text or pictures, and clean per-session close-all.
+
 ## 0.4.0 — 2026-12-11
 
 Twenty-six commits after the `v0.3.0` tag, this one included, which sets the version to 0.4.0 in the manifest and the package; everything that reports the version reads it from those two files.

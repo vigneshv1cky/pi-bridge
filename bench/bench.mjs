@@ -327,10 +327,8 @@ try {
         return r;
       } },
     { id: 6, row: 'Screenshot the viewport (JPEG)', tool: 'pi_screenshot',
-      note: (samples) => 'Chrome allows two viewport captures per second. In a back-to-back burst, every call after '
-        + 'the second within a second pays the tool\'s retry ladder (~1.2 s) before its debugger fallback, '
-        + 'so one call in every three pays the stall and the two between it return on the fast path: '
-        + 'this run\'s samples are ' + samples.join(', ') + ' ms. The median is the fast path; all samples are in the JSON.',
+      note: (samples) => 'Captured directly through the debugger since 2026-12-11 (no two-captures-per-second cap); '
+        + 'this run\'s samples are ' + samples.join(', ') + ' ms.',
       run: async () => {
         const r = await call('pi_screenshot', { tabId: mainTab });
         must(!r.isError && r.image && r.image.mimeType === 'image/jpeg' && r.image.bytes > 5000,

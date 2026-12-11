@@ -303,7 +303,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {
       selector: { type: 'string' }, text: { type: 'string' },
       timeout: { type: 'number' }, tabId: { type: 'number' } } } },
-  { name: 'pi_read_many', description: 'Open several URLs at once, each in its own inactive tab, and return the text of each. Four pages in 137 ms against 166 ms for four serial navigate-and-reads: about 1.2 times faster. Each page is read as pi_text reads one: fenced, with hidden text kept apart and instructions aimed at an agent flagged.',
+  { name: 'pi_read_many', description: 'Open several URLs at once, each in its own inactive tab, and return the text of each. Four local pages in 135.2 ms (2026-12-11 benchmark). Each page is read as pi_text reads one: fenced, with hidden text kept apart and instructions aimed at an agent flagged.',
     inputSchema: { type: 'object', properties: {
       urls: { type: 'array', items: { type: 'string' } },
       wait: { type: 'string', enum: ['loading', 'interactive', 'complete'] },
@@ -625,7 +625,7 @@ async function callTool(name, args = {}, session = STDIO_SESSION) {
     }
     args = { ...args, sites };
   }
-  // the journal wraps the whole call: seven tools are answered in this process and used to
+  // the journal wraps the whole call: eight tools are answered in this process and used to
   // return before it, so a key did nothing for exactly the calls with no side effect
   // a key is a session's own: two agents that pick the same key are not one caller retrying
   const key = args.idempotencyKey ? name + '|' + args.piSession + '|' + String(args.idempotencyKey) : null;
