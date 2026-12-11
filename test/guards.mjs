@@ -888,6 +888,18 @@ check('a comparison uses its own session\'s snapshot, never another session\'s o
 await call('pi_close_all', {}, OTHER);
 // ---- end a comparison belongs to its session ----
 
+// ---- a comparison reads what a person sees ----
+// the snapshot and the comparison read the browser's whole text, so hidden text was compared as
+// well and a hidden instruction could appear among the lines that appeared (2026-12-11)
+await call('pi_navigate', { url: base + '?diff-hidden=1', wait: 'complete' });
+await call('pi_snapshot', { name: 'hidden' });
+await call('pi_eval', { code: `document.body.insertAdjacentHTML('beforeend', '<div style="color:#fff">white text nobody can see, added after the snapshot</div><p>a visible line added after the snapshot</p>')` });
+r = await call('pi_diff', { name: 'hidden' });
+const addedNow = (r.raw && r.raw.added) || [];
+check('a comparison reports a visible line that appeared and leaves hidden text out, as the page text does',
+  !r.isError && addedNow.some((x) => /a visible line added/.test(x)) && !addedNow.some((x) => /nobody can see/.test(x)), JSON.stringify(addedNow).slice(0, 200));
+// ---- end a comparison reads what a person sees ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)

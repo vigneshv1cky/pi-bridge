@@ -739,7 +739,10 @@ async function callToolInner(name, args = {}) {
   }
   if (name === 'pi_snapshot') {
     const label = String(args.name || 'default');
-    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true, withUrl: true, piSession: args.piSession });
+    // the visible text, as the page-text tool reads it: both reads took the browser's whole text,
+    // so hidden text was compared as well and a hidden instruction could appear among the lines that
+    // appeared (2026-12-11). The walk costs 10 ms at 1,000 text elements and 200 ms at 20,000
+    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, withUrl: true, piSession: args.piSession });
     const why = innerRefusal(r);
     if (!r.ok || why) return { content: [{ type: 'text', text: (why && why.why) || r.error || 'could not read the page' }], isError: true };
     const lines = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
@@ -759,7 +762,7 @@ async function callToolInner(name, args = {}) {
     const label = String(args.name || 'default');
     const before = snapshots.get(snapshotKey(args, label));
     if (!before) return { content: [{ type: 'text', text: 'no snapshot called ' + label + ': call pi_snapshot first' }], isError: true };
-    const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, plain: true, withUrl: true, piSession: args.piSession });
+    const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, withUrl: true, piSession: args.piSession });
     const whyText = innerRefusal(r);
     if (!r.ok || whyText) return { content: [{ type: 'text', text: (whyText && whyText.why) || r.error || 'could not read the page' }], isError: true };
     const nowUrl = (r.result && r.result.url) || null;
