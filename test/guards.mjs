@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
+import { spawn } from 'node:child_process';
 
 const DOOR = process.env.PI_BRIDGE_HTTP_PORT || 8792;
 const TOKEN = process.env.PI_BRIDGE_TOKEN
@@ -750,6 +751,18 @@ const otherClose = await call('pi_close_all', {}, OTHER);
 const otherLeft = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).length;
 check('the other session\'s own close-all removes its tab', !otherClose.isError && otherLeft === 0, otherClose.text.slice(0, 160));
 // ---- end another session's tabs ----
+
+// ---- an agent that has exited ----
+// a session named after an agent process that has gone belongs to nobody: the next close-all from
+// any session closes its tabs, which no live session's close-all reached before (2026-12-11)
+const goneAgent = spawn(process.execPath, ['-e', '']);
+await new Promise((res) => goneAgent.on('exit', res));
+const goneTab = (await call('pi_navigate', { url: base + '?gone-agent=1' }, 'agent-' + goneAgent.pid)).raw.tabId;
+await call('pi_close_all');
+const goneLeft = ((await call('pi_tabs', { all: true })).raw.tabs || []).some((x) => x.id === goneTab);
+check('a tab of an agent that has exited is closed by the next close-all', typeof goneTab === 'number' && !goneLeft,
+  JSON.stringify({ goneTab, goneLeft }));
+// ---- end an agent that has exited ----
 
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });

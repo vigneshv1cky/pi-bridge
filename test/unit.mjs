@@ -657,6 +657,58 @@ const slowStore = (initial) => {
     JSON.stringify(seen) === JSON.stringify(['stdio-session', 'door-session', 'default', 'stdio-session', 'door-session']), JSON.stringify(seen));
 }
 
+// ---- agents that name no session ---------------------------------------------------
+// An unnamed stdio client is the agent that started the copy, named by its process number; and a
+// close-all brings the sessions of agents that have exited, so their tabs do not stay for good,
+// but never a live agent's, the default session, or the caller's own.
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const exited = spawn(process.execPath, ['-e', '']);
+  await new Promise((r) => exited.on('exit', r));
+  const deadName = 'agent-' + exited.pid;
+  const liveName = 'agent-' + process.pid;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-agents-'));
+  const sock = await free();
+  const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(sock), PI_BRIDGE_TOKEN: 'agents-test-token', PI_BRIDGE_WATCH: '0' };
+  for (const k of ['PI_BRIDGE_HTTP', 'PI_BRIDGE_PAIRING_FILE', 'PI_BRIDGE_SESSION', 'PI_SESSION_ID']) delete env[k];
+  const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  let buf = ''; let n = 0; const waiting = new Map();
+  child.stdout.on('data', (d) => {
+    buf += d; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const m = JSON.parse(line); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } catch { /* not a reply */ }
+    }
+  });
+  const rpc = (method, params) => new Promise((resolve) => { const id = ++n; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  let tabsSession = null; let orphansSeen = null;
+  await sleep(600);
+  await rpc('initialize', {});
+  const ws = await new Promise((resolve) => {
+    const w = new WebSocket('ws://127.0.0.1:' + sock, ['pi-bridge.agents-test-token']);
+    w.on('open', () => resolve(w));
+    w.on('error', () => resolve(null));
+    w.on('message', (raw) => {
+      let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (!msg.id || !msg.command) return;
+      let result = {};
+      if (msg.command.type === 'status') result = { sessions: { [deadName]: 2, [liveName]: 1, default: 1 } };
+      if (msg.command.type === 'tabs') { tabsSession = msg.command.piSession; result = { tabs: [] }; }
+      if (msg.command.type === 'closeAll') { orphansSeen = msg.command.orphans; result = { refused: [], closed: 0 }; }
+      w.send(JSON.stringify({ id: msg.id, ok: true, result }));
+    });
+  });
+  await sleep(200);
+  await rpc('tools/call', { name: 'pi_tabs', arguments: {} });
+  await rpc('tools/call', { name: 'pi_close_all', arguments: {} });
+  child.kill('SIGKILL');
+  if (ws) ws.terminate();
+  fs.rmSync(home, { recursive: true, force: true });
+  check('an unnamed stdio client is its agent\'s session, and a close-all takes only the sessions of agents that have exited',
+    tabsSession === liveName && JSON.stringify(orphansSeen) === JSON.stringify([deadName]),
+    JSON.stringify({ tabsSession, liveName, orphansSeen, deadName }));
+}
+
 // ---- the retry journal ----------------------------------------------------------
 // A key exists so that a retry cannot act twice; a refusal acted on nothing, and a retry that
 // arrives while the first call is still running is the case the key is for.

@@ -1951,7 +1951,8 @@ async function handle(cmd) {
         return { refused: 'reset', why: 'resetting every session\'s tabs ends work another agent may be doing', fix: 'call again with confirm: true' };
       }
       const scope = everyone ? undefined : cmd.piSession;
-      const ofScope = (id) => opened.has(id) && (scope === undefined || sessionOf(id) === scope);
+      const orphans = new Set((Array.isArray(cmd.orphans) ? cmd.orphans : []).filter((s) => typeof s === 'string'));
+      const ofScope = (id) => opened.has(id) && (scope === undefined || sessionOf(id) === scope || orphans.has(sessionOf(id)));
       const closed = await sweep(undefined, scope);
       let refused = [];
       if (agentWindow !== undefined) {
@@ -2914,9 +2915,11 @@ async function handle(cmd) {
         return { refused: 'close', why: 'closing every session\'s tabs ends work another agent may be doing', fix: 'call again with confirm: true' };
       }
       const session = cmd.piSession;
-      const mineOnly = (id) => everyone || sessionOf(id) === session;
+      // the sessions of agents that have exited belong to nobody, and their tabs go with this close
+      const orphans = new Set((Array.isArray(cmd.orphans) ? cmd.orphans : []).filter((s) => typeof s === 'string'));
+      const mineOnly = (id) => everyone || sessionOf(id) === session || orphans.has(sessionOf(id));
       // with no other session's tab in the record, this session answers for whatever it cannot place
-      const othersRecorded = !everyone && [...opened].some((id) => sessionOf(id) !== session);
+      const othersRecorded = !everyone && [...opened].some((id) => !mineOnly(id));
       // a worker restart loses the in-memory record, so the sweep also takes the tabs sitting in
       // the group this worker created or joined in Pi's window. It is NOT a sweep by window: a
       // window cannot tell Pi's tab from one the owner opened there, and sweeping the window is

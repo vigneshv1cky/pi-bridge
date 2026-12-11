@@ -557,12 +557,25 @@ function ffmpeg(args, dir) {
 
 // The session a call comes from (2026-12-11). Each agent session gets tabs of its own, so one
 // session's close-all, default tab and tab reuse leave another's alone. A stdio client is the
-// session its environment names: the harness's session id, or PI_BRIDGE_SESSION; the HTTP door
-// takes the x-pi-session header; and a copy that forwards to the door passes its own on. A caller
-// that names none is the default session, which is how every call worked before.
+// session its environment names, the harness's session id or PI_BRIDGE_SESSION, and otherwise the
+// agent that started this process, named by its process number: stable while that agent runs,
+// whatever restarts this copy. The HTTP door takes the x-pi-session header, a copy that forwards to
+// the door passes its own on, and a door call naming none is the default session.
 const SESSION_NAME = /^[A-Za-z0-9._:-]{1,80}$/;
 const sessionName = (s) => (typeof s === 'string' && SESSION_NAME.test(s) ? s : 'default');
-const STDIO_SESSION = sessionName(process.env.PI_BRIDGE_SESSION || process.env.PI_SESSION_ID);
+const STDIO_SESSION = sessionName(process.env.PI_BRIDGE_SESSION || process.env.PI_SESSION_ID || ('agent-' + process.ppid));
+
+// A session named after an agent's process belongs to nobody once that process has gone: its tabs
+// would sit in Pi's window for good, since no live session's close-all reaches them. They are the
+// orphans a close-all or a reset takes with it. Only a process that no longer exists counts; one
+// owned by another user still answers the probe.
+function deadAgentSessions(names) {
+  return names.filter((s) => {
+    const m = /^agent-(\d+)$/.exec(s);
+    if (!m) return false;
+    try { process.kill(Number(m[1]), 0); return false; } catch (e) { return !!e && e.code === 'ESRCH'; }
+  });
+}
 
 async function callTool(name, args = {}, session = STDIO_SESSION) {
   // the session comes from the transport, never from the arguments, which any page text could shape
@@ -603,6 +616,12 @@ async function callToolInner(name, args = {}) {
       return { content: [{ type: 'text', text: `another instance holds the bridge socket on port ${PORT} and opens no HTTP door, so this one cannot reach the extension: start that instance with PI_BRIDGE_HTTP=1, or stop it so this one can take over` }], isError: true };
     }
     await waitForExtension(3000);
+  }
+  if ((name === 'pi_close_all' || name === 'pi_reset') && extension && extension.readyState === 1) {
+    // the sessions the record holds, and among them those whose agent has exited
+    const st = await send({ type: 'status' }, 5000).catch(() => null);
+    const names = Object.keys((st && st.ok && st.result && st.result.sessions) || {});
+    args = { ...args, orphans: deadAgentSessions(names).filter((s) => s !== args.piSession) };
   }
   if (name === 'pi_status') {
     const connected = !!extension && extension.readyState === 1;
