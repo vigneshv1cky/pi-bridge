@@ -835,18 +835,20 @@ async function trustedClick(tabId, rect) {
 const lastClickAt = new Map();
 
 // waits briefly for the focus a click is about to give, before a key is judged or sent: until
-// something other than the page body holds the caret, or about 400 ms
+// something other than the page body holds the caret, or about 400 ms. Answers true when it
+// arrived, false when a recent click's focus never did, and null when no click was recent
 async function settleFocus(tabId) {
-  if (Date.now() - (lastClickAt.get(tabId) || 0) > 1500) return;
+  if (Date.now() - (lastClickAt.get(tabId) || 0) > 1500) return null;
   for (let i = 0; i < 10; i++) {
     const tag = await run(tabId, () => {
       let el = document.activeElement;
       while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
       return el ? el.tagName : null;
     }).catch(() => null);
-    if (tag && tag !== 'BODY' && tag !== 'HTML') return;
+    if (tag && tag !== 'BODY' && tag !== 'HTML') return true;
     await new Promise((r) => setTimeout(r, 40));
   }
+  return false;
 }
 
 // the frame at the end of a path from the top answers for a point in its own coordinates; every
@@ -2368,7 +2370,7 @@ async function handle(cmd) {
     }
     case 'press': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
-      await settleFocus(id);
+      const settled = await settleFocus(id);
       // text with no key named is typed, not pressed. Defaulting the key to Enter here
       // pressed Enter ahead of the characters, and on Sheets that committed the name
       // box and dropped the text into the hidden cell editor
@@ -2393,6 +2395,13 @@ async function handle(cmd) {
         }
         const no = keyRefusal({ kind, typing, probe, clickedInForm });
         if (no) return { tabId: id, ...no };
+        // a click a moment ago whose focus has not arrived: the field it was aimed at may still take
+        // the caret before this key lands, so where it lands cannot be known, and that is not a "no"
+        if (settled === false) {
+          return { tabId: id, refused: 'submit', unverified: true,
+                   why: 'a click on this tab a moment ago has not put the caret anywhere yet, so where this key would land cannot be known',
+                   fix: 'call again with confirm: true, or click the field again first' };
+        }
       }
       if (cmd.trusted !== false) {
         const mods = (cmd.modifiers || []).reduce((a, m) => a | (MODIFIERS[m] || 0), 0);
