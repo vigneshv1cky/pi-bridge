@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION, groupTitleFor, isPiGroupTitle, groupColourFor } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames, irreversibleKind, approvalRefusal, approvedOf } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -1052,6 +1052,21 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
       && card === 'purchase' && button && button.refused === 'irreversible' && fieldClick === null && fieldKey && fieldKey.kind === 'purchase'
       && JSON.stringify(approvals) === JSON.stringify([false, false, true]),
     JSON.stringify({ kinds, card, button: button && button.kind, fieldClick, fieldKey: fieldKey && fieldKey.kind, approvals }));
+}
+
+// each session's group is titled after it and every Pi title is recognised as Pi's; a saved
+// session group can be deleted, and a folder of the owner's whose name merely starts with Pi cannot
+{
+  const titles = [groupTitleFor(DEFAULT_SESSION), groupTitleFor('agent-8050'), groupTitleFor('01a24e1d-e49c-7581-8e43-f91479d33605'), groupTitleFor('guards-other-4242')];
+  const recognised = ['Pi', 'Pi · agent 8050', 'pi · guards'].every(isPiGroupTitle) && !['Pictures', 'Pizza night', 'Pi-hole'].some(isPiGroupTitle);
+  const colours = [groupColourFor(DEFAULT_SESSION), groupColourFor('agent-8050') === groupColourFor('agent-8050')];
+  const folder = (title) => ({ title, url: undefined });
+  const okDelete = deletionRefusal({ ids: ['1'], nodes: [folder('Pi · agent 8050')], groupTitle: 'Pi', confirm: true });
+  const badDelete = deletionRefusal({ ids: ['2'], nodes: [folder('Pictures')], groupTitle: 'Pi', confirm: true });
+  check('each session\'s group is titled after it, every Pi title is recognised, and only Pi-titled folders can be deleted',
+    JSON.stringify(titles) === JSON.stringify(['Pi', 'Pi · agent 8050', 'Pi · 01a24e1d', 'Pi · guards other']) && recognised
+      && colours[0] === 'purple' && colours[1] === true && okDelete === null && !!badDelete,
+    JSON.stringify({ titles, recognised, colours, okDelete, badDelete: badDelete && badDelete.why }));
 }
 
 const failed = results.filter((r) => !r).length;

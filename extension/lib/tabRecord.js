@@ -15,6 +15,31 @@ import { closeTabs } from './closeTabs.js';
 // session is the default session, which is everything that existed before.
 export const DEFAULT_SESSION = 'default';
 
+// Each session's tabs sit in a tab group of their own, titled after the session, so the owner can
+// see which agent holds which tabs (2026-12-11). The default session keeps the plain title. A title
+// is how a group is recognised as Pi's after a worker restart, so every Pi title starts the same way.
+export const PI_GROUP = 'Pi';
+export function groupTitleFor(session) {
+  if (!session || session === DEFAULT_SESSION) return PI_GROUP;
+  const s = String(session);
+  const agent = /^agent-(\d+)$/.exec(s);
+  const label = agent ? 'agent ' + agent[1]
+    : /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(s) ? s.slice(0, 8)
+    : s.replace(/-\d+$/, '').replace(/[-_]+/g, ' ').trim();
+  return PI_GROUP + ' · ' + (label || 'session').slice(0, 24);
+}
+export const isPiGroupTitle = (title) => {
+  const t = String(title || '').trim().toLowerCase();
+  return t === PI_GROUP.toLowerCase() || t.startsWith(PI_GROUP.toLowerCase() + ' · ');
+};
+const COLOURS = ['blue', 'cyan', 'green', 'yellow', 'orange', 'red', 'pink', 'grey'];
+export function groupColourFor(session) {
+  if (!session || session === DEFAULT_SESSION) return 'purple';
+  let h = 0;
+  for (const ch of String(session)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return COLOURS[h % COLOURS.length];
+}
+
 // The record, read once from `store` and written back on every change.
 //   store.read()        the stored list, or a promise of it: [id, session] pairs, or bare ids
 //                       written before sessions existed, which belong to the default session

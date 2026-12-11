@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION, groupTitleFor, isPiGroupTitle, groupColourFor } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames, IRREVERSIBLE, approvalRefusal, approvedOf } from './lib/submitGate.js';
 // the words that mark a press as one that cannot be undone, as the page-side probe takes them
 const IRREVERSIBLE_SRC = IRREVERSIBLE.map(([kind, re]) => [kind, re.source]);
@@ -25,6 +25,9 @@ const GROUP_TITLE = 'Pi';
 const IDLE_MS = 120000;          // a tab unused this long may be reused
 let agentWindow;
 let piGroupId;           // the group this worker created or joined in Pi's window: proof of ownership
+const piGroupBySession = new Map();   // session -> the group of its tabs this worker made or joined
+// every group with a Pi title, the plain one or a session's; a title is evidence only beside the record
+const piGroups = async (query) => (await chrome.tabGroups.query(query || {}).catch(() => [])).filter((g) => isPiGroupTitle(g.title));
 let keeperTabId;         // the blank tab closeAll leaves in a kept window: ours, but never in `opened`
 let socket;
 let connectGeneration = 0;        // bumped by every attempt; a handler from an older attempt is dead
@@ -148,7 +151,7 @@ async function rememberWindow(id) {
 }
 
 async function windowsWithPiGroup() {
-  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []);
+  const groups = await piGroups();
   return [...new Set(groups.map(g => g.windowId))];
 }
 
@@ -158,10 +161,10 @@ async function windowsWithPiGroup() {
 // with a session, only that session's tabs and the windows only it holds; without, every recorded tab
 async function sweep(keep, session) {
   const theirs = (id) => opened.has(id) && (session === undefined || record.sessionOf(id) === session);
-  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []);
+  const groups = await piGroups();
   const keepGroupIds = new Set();
   if (typeof keep === 'number') {
-    for (const g of await chrome.tabGroups.query({ windowId: keep, title: GROUP_TITLE }).catch(() => [])) keepGroupIds.add(g.id);
+    for (const g of await piGroups({ windowId: keep })) keepGroupIds.add(g.id);
   }
   const doomed = new Set();
   for (const g of groups) if (!keepGroupIds.has(g.id)) {
@@ -243,24 +246,27 @@ async function ensureWindow(session = DEFAULT_SESSION) {
                                              width: 1440, height: 950, left: 0, top: 0 });
   await rememberWindow(made.id);
   const first = made.tabs?.[0];
-  if (first?.id) { markOpened(first.id, session); if (GROUPING) await groupIt(first.id); }
+  if (first?.id) { markOpened(first.id, session); if (GROUPING) await groupIt(first.id, session); }
   return agentWindow;
 }
 
 const GROUPING = true;    // groups are fine: ungroup or empty them and the group is gone
 
-async function groupIt(tabId) {
+async function groupIt(tabId, session = DEFAULT_SESSION) {
   const tab = await chrome.tabs.get(tabId);
   if (agentWindow !== undefined && tab.windowId !== agentWindow) return;   // his tabs are never grouped
-  const existing = (await chrome.tabGroups.query({ windowId: tab.windowId })).find(g => g.title === GROUP_TITLE);
+  // each session's tabs in a group of its own, titled after the session
+  const title = groupTitleFor(session);
+  const existing = (await chrome.tabGroups.query({ windowId: tab.windowId })).find(g => g.title === title);
   // the group this worker made or joined is remembered: it is what close_all closes by, because
   // a sweep by window cannot tell our tab from one the owner opened in the same window
-  if (existing) { await chrome.tabs.group({ groupId: existing.id, tabIds: [tabId] }); piGroupId = existing.id; }
+  if (existing) { await chrome.tabs.group({ groupId: existing.id, tabIds: [tabId] }); piGroupBySession.set(session, existing.id); }
   else {
     const id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
-    await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: 'purple' });
-    piGroupId = id;
+    await chrome.tabGroups.update(id, { title, color: groupColourFor(session) });
+    piGroupBySession.set(session, id);
   }
+  if (session === DEFAULT_SESSION) piGroupId = piGroupBySession.get(session);
 }
 
 // the tabs something is still attached to: a debugger owner (a watch, a recording, interception),
@@ -299,7 +305,7 @@ async function tabFor(url, allowLocal, session = DEFAULT_SESSION) {
   navFrom.set(made.id, 'about:blank');
   markOpened(made.id, session);
   await chrome.tabs.update(made.id, { url });
-  if (GROUPING) await groupIt(made.id);
+  if (GROUPING) await groupIt(made.id, session);
   return made.id;
 }
 
@@ -1869,14 +1875,15 @@ async function handle(cmd) {
     case 'savedGroups': {
       // a saved group is a folder bookmark; match the exact title, never a prefix
       const wanted = (cmd.title || GROUP_TITLE).toLowerCase();
-      const mode = cmd.match || 'exact';
+      // with no title given, every Pi title: the plain one and each session's
+      const mode = cmd.title ? (cmd.match || 'exact') : 'pi';
       const tree = await chrome.bookmarks.getTree();
       const found = [];
       const walk = (node) => {
         for (const child of node.children || []) {
           const isFolder = !child.url;
           const name = (child.title || '').trim().toLowerCase();
-          const hit = mode === 'prefix' ? name.startsWith(wanted) : name === wanted;
+          const hit = mode === 'pi' ? isPiGroupTitle(name) : mode === 'prefix' ? name.startsWith(wanted) : name === wanted;
           if (isFolder && hit) {
             found.push({ id: child.id, title: child.title, tabs: (child.children || []).length,
                          urls: (child.children || []).slice(0, 3).map(c => c.url || '') });
@@ -1930,7 +1937,7 @@ async function handle(cmd) {
       // A reload forgets which tabs it opened, but not which group they sit in: Chrome
       // keeps the group. A window is closed only when every tab in it is in a "Pi" group,
       // so a window holding anything of the owner's is never touched.
-      const groups = await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []);
+      const groups = await piGroups();
       const groupIds = new Set(groups.map((g) => g.id));
       const windows = await chrome.windows.getAll({ populate: true });
       const closed = [];
@@ -2057,7 +2064,7 @@ async function handle(cmd) {
       const win = await ensureWindow(cmd.piSession);
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
       markOpened(tab.id, cmd.piSession);
-      if (GROUPING) await groupIt(tab.id);
+      if (GROUPING) await groupIt(tab.id, cmd.piSession);
       // the helper owns the attachment: it records the tab and runs the setup a bare attach
       // skipped, which is what answers page dialogs and makes focus emulation take effect.
       // No retry: the body navigates and re-fetches, so a second run would load the page twice
@@ -2163,7 +2170,7 @@ async function handle(cmd) {
         try {
           const tab = await chrome.tabs.create({ url, active: false, windowId: win });
           markOpened(tab.id, cmd.piSession);
-          if (GROUPING) await groupIt(tab.id);
+          if (GROUPING) await groupIt(tab.id, cmd.piSession);
           const state = await waitReady(tab.id, cmd.wait || 'interactive', cmd.timeout || 20000);
           const text = await run(tab.id, () => document.body.innerText).catch(() => '');
           lastUsed.set(tab.id, Date.now());
@@ -2906,8 +2913,10 @@ async function handle(cmd) {
       // a session lists its own tabs; all lists every session's, each named, so a caller can see who else is working
       const tabs = await chrome.tabs.query(agentWindow ? { windowId: agentWindow } : {});
       const all = cmd.all === true;
+      const groupTitles = all ? new Map((await chrome.tabGroups.query({}).catch(() => [])).map((g) => [g.id, g.title])) : null;
       return { tabs: tabs.filter(t => t.id && opened.has(t.id) && (all || sessionOf(t.id) === cmd.piSession))
-        .map(t => ({ id: t.id, url: t.url, title: t.title, active: t.active, ...(all ? { session: sessionOf(t.id) } : {}) })) };
+        .map(t => ({ id: t.id, url: t.url, title: t.title, active: t.active,
+                     ...(all ? { session: sessionOf(t.id), group: groupTitles.get(t.groupId) || null } : {}) })) };
     }
     case 'close': {
       // the record check, the force-and-confirm override and the refused-close rule are in
@@ -2943,8 +2952,10 @@ async function handle(cmd) {
       // record does not hold, such as a page's popup, to the session of the tab that opened it.
       const tracked = [...opened].filter(mineOnly);
       const groupTabs = [];
-      if (typeof piGroupId === 'number') {
-        for (const t of await chrome.tabs.query({ groupId: piGroupId }).catch(() => [])) {
+      const ownGroups = everyone ? (await piGroups()).map((g) => g.id)
+        : (await piGroups()).filter((g) => g.title === groupTitleFor(session)).map((g) => g.id);
+      for (const gid of ownGroups) {
+        for (const t of await chrome.tabs.query({ groupId: gid }).catch(() => [])) {
           if (!t.id) continue;
           if (opened.has(t.id)) { if (mineOnly(t.id)) groupTabs.push(t.id); continue; }
           const opener = t.openerTabId;
@@ -3013,7 +3024,7 @@ async function handle(cmd) {
 
 // the ids of every group titled Pi: proof of ownership only for a tab that is in the record too
 async function piGroupIdsNow() {
-  return new Set((await chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => [])).map((g) => g.id));
+  return new Set((await piGroups()).map((g) => g.id));
 }
 
 async function lastUsedTab(session = DEFAULT_SESSION) {
@@ -3030,7 +3041,7 @@ async function lastUsedTab(session = DEFAULT_SESSION) {
   if (own) return own.id;
   const made = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
   markOpened(made.id, session);
-  if (GROUPING) await groupIt(made.id).catch(() => undefined);
+  if (GROUPING) await groupIt(made.id, session).catch(() => undefined);
   return made.id;
 }
 

@@ -17,10 +17,13 @@ export function deletionRefusal({ ids = [], nodes = [], groupTitle, confirm }) {
     const node = nodes[i];
     if (!node) bad.push({ id, why: 'no such bookmark' });
     else if (node.url) bad.push({ id, why: 'a bookmark, not a folder' });
-    else if (String(node.title || '').trim().toLowerCase() !== want) bad.push({ id, why: 'a folder titled ' + JSON.stringify(node.title || '') });
+    // a session's group is titled after the session since 2026-12-11, "Pi · agent 8050", so a saved one is too
+    else if (!((title) => title === want || title.startsWith(want + ' · '))(String(node.title || '').trim().toLowerCase())) {
+      bad.push({ id, why: 'a folder titled ' + JSON.stringify(node.title || '') });
+    }
   });
   if (bad.length) {
-    return { refused: 'delete', bad, why: 'only folders titled ' + groupTitle + ' are saved Pi groups, so nothing was deleted' };
+    return { refused: 'delete', bad, why: 'only folders titled ' + groupTitle + ', alone or followed by a session name, are saved Pi groups, so nothing was deleted' };
   }
   return null;
 }

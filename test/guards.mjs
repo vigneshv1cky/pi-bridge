@@ -715,6 +715,11 @@ await new Promise((res) => setTimeout(res, 300));
 const mineNow = await call('pi_eval', { code: 'location.search' });
 const listedMine = ((await call('pi_tabs')).raw.tabs || []).map((x) => x.id);
 const listedAll = (await call('pi_tabs', { all: true })).raw.tabs || [];
+// each session's tabs sit in a group of their own, titled after the session (2026-12-11)
+const myGroup = (listedAll.find((x) => x.session === GUARD_SESSION) || {}).group;
+const otherGroup = (listedAll.find((x) => x.session === OTHER) || {}).group;
+check('each session\'s tabs sit in a group titled after it', myGroup === 'Pi · guards' && otherGroup === 'Pi · guards other',
+  JSON.stringify({ myGroup, otherGroup }));
 await call('pi_close_all');
 const otherAfter = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).map((x) => x.id);
 check('another session\'s tab is not this session\'s default, not in its list, and survives its close-all',
