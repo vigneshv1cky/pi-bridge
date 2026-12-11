@@ -896,27 +896,6 @@ async function handle(cmd) {
   await loadOpened();
   await restoreWindow();
   switch (cmd.type) {
-    case 'blank': {
-      // Clear any beforeunload a page is holding, so a later close asks nobody anything
-      const blanks = [];
-      for (const id of [...opened]) {
-        const ok = await chrome.tabs.update(id, { url: 'about:blank' }).then(() => true).catch(() => false);
-        if (ok) blanks.push(id);
-      }
-      if (blanks.length) await new Promise((r) => setTimeout(r, 250));
-      return { blanked: blanks.length };
-    }
-    case 'reload': {
-      const blanks = [];
-      for (const id of [...opened]) {
-        const ok = await chrome.tabs.update(id, { url: 'about:blank' }).then(() => true).catch(() => false);
-        if (ok) blanks.push(id);
-      }
-      if (blanks.length) await new Promise((r) => setTimeout(r, 250));
-      // reply first, then restart; a reload mid-reply would lose the answer
-      setTimeout(() => chrome.runtime.reload(), 200);
-      return { reloading: true, blanked: blanks.length };
-    }
     case 'ping':
       return { pong: true, version: chrome.runtime.getManifest().version, window: agentWindow,
                tabs: opened.size, socket: socket && socket.readyState };

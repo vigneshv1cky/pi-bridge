@@ -51,6 +51,18 @@ check('every mapping has a case in the dispatcher',
   uncasedHarvest.length === 0 && uncased.length === 0,
   uncasedHarvest.length ? uncasedHarvest.join('; ') : JSON.stringify(uncased));
 
+// A case nothing sends is a door with no key: harmless until something finds it. Two of them blanked
+// every Pi tab, and one then reloaded the extension, which leaves the worker dead until the owner
+// reloads it by hand (found unreachable on 2026-12-10)
+const sentDirect = [...server.matchAll(/send\(\{ type: '(\w+)'/g)].map((m) => m[1]);
+const sentRaw = [...server.matchAll(/command: \{ type: '(\w+)'/g)].map((m) => m[1]);
+const sent = new Set([...commands, ...sentDirect, ...sentRaw]);
+const unsent = [...cases].filter((c) => !sent.has(c));
+const unsentHarvest = emptied([['dispatcher case', cases.size], ['direct send', sentDirect.length], ['keep-alive send', sentRaw.length]]);
+check('every command the worker handles is one the server sends',
+  unsentHarvest.length === 0 && unsent.length === 0,
+  unsentHarvest.length ? unsentHarvest.join('; ') : `the worker handles ${JSON.stringify(unsent)}, which nothing sends`);
+
 const duplicates = [...new Set(mapped.filter((m, i) => mapped.indexOf(m) !== i))];
 const twiceHarvest = emptied([['mapping', mapped.length]]);
 check('no command is mapped twice',
