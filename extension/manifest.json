@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pi Bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lets Pi read and drive pages in a window of its own. Never raises a window and never touches your tabs.",
   "minimum_chrome_version": "116",
   "permissions": [

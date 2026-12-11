@@ -1,6 +1,6 @@
 {
   "name": "pi-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": false,
   "type": "module",
   "description": "MCP server and Chrome extension that let an AI agent browse your signed-in Chrome in a window of its own, without taking focus",
