@@ -7,6 +7,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 Commits after the `v0.4.0` tag; the version stays 0.4.0 until a release is cut.
 
 Documents
+- Added a two-sentence motivation under the opening paragraph of `README.md` explaining why Pi Bridge exists instead of headless browsers, desktop scripting or remote debugging ports, and gathered the remaining operational boundaries (explicit tab ids across sessions, chat-only owner approval, English-only irreversible labels, carefully worded hostile pages, and dual MCP/shell bridge sessions) into `Known limits`.
 - Corrected seven documentation discrepancies found in an audit after 0.4.0: `README.md` now lists two tab-activating paths (recording and watching a URL in Pi's window) rather than three (screenshots moved to the debugger), updates the opening benchmark date to 2026-12-11, the local-handler count from seven to eight (also in `server.mjs`), the screenshot prose figures to 55.8 ms max / 49.5 ms median, the bulk-reader description in `server.mjs` to 135.2 ms, and the build-stamp row to include `pi_reload`; `bench/README.md` and `bench/bench.mjs` drop the obsolete two-captures-per-second retry-ladder note; and `extension/popup.html` notes automatic pairing via `extension/lib/pairing.json` before the manual fallback.
 
 Tests

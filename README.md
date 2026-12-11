@@ -2,6 +2,8 @@
 
 A Chrome extension and an MCP server that let an agent drive a browser in a window of its own. It creates, activates and closes only inside that window, and reopens or closes anything outside it only when force and confirm arrive together; it refuses the actions that can cost something without an explicit yes. The promise covers those three, not every interaction: a call that picks the tab itself stays inside Pi's window and Pi's record, while a tool handed a tab id acts on that tab, the owner's included.
 
+It exists because headless browsers lack your signed-in sessions, while desktop scripting and remote debugging ports either steal window focus, lose track of tab ownership, or prompt for re-approval each session. A local extension attached through the Chrome DevTools Protocol keeps your sessions intact, stays inside an unfocused window, and enforces ownership and action gates in one place.
+
 **57 tools.** Everything measured below was taken on this machine — the interaction, security and hand-timed latency figures on 2026-12-09, the benchmark on 2026-12-11 — and the sections that record a bug carry the date it was found.
 
 ## How it fits together
@@ -389,6 +391,11 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 | Any page behind a sign-in | everything, in the owner's Chrome | `pi_handoff` needs a person for the password, the code or the captcha |
 
 - One recording at a time, one watcher at a time — they are single values in the extension, so a second request is refused rather than keyed by tab.
+- Explicit tab ids bypass session isolation: automatic tab selection stays inside the caller's session, while passing a numeric `tabId` acts on that tab regardless of owner (except closing and recording).
+- Owner approval for irreversible presses and ask-first sites is enforced by convention in chat rather than by a separate pop-up dialog, so a misled agent could still supply `ownerApproved` without asking.
+- Irreversible control labels are matched in English only (outside forms that contain card fields).
+- Pattern-based hostile-page scanning catches blunt instructions and disguised spellings, not persuasive wording in visible text or standard labels (see the `test/injection.mjs` counts under Testing).
+- Inside one Pi session, direct MCP calls (`agent-<pid>`) and shell-helper calls (`pb`, using `PI_SESSION_ID`) run as two separate bridge sessions with separate tab groups because Pi does not pass its session id to MCP server subprocesses.
 - The body mirror keeps fifty entries; a very long session still loses the oldest.
 - A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
 - The tab record is discarded when Chrome starts. An extension that is disabled across a restart and enabled later misses that start: close-all still leaves anything outside Pi's window, but a close by explicit tab number trusts the record.
