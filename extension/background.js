@@ -7,6 +7,7 @@ import { deadAttachment } from './lib/attachment.js';
 import { copyVerdict } from './lib/clipboard.js';
 import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
 import { scanPageText, readVisibleText } from './lib/pageText.js';
+import { siteRefusal } from './lib/siteRules.js';
 // the server's port: the pairing file names it when there is one, and 8791 stands in otherwise
 let PORT = 8791;
 // when this worker started: a reload is proved by a worker that started after it was asked for
@@ -910,10 +911,24 @@ async function trustedKeys(tabId, text, submit) {
   }, { retry: false });
 }
 
+// commands that read the page a tab holds, and commands that act on it
+const SITE_READS = new Set(['media', 'style', 'find', 'metrics', 'dialogs', 'sweep', 'annotate', 'audit', 'text', 'look',
+  'screenshot', 'extract', 'waitFor', 'signedIn', 'scroll', 'handoff', 'eval']);
+const SITE_ACTS = new Set(['upload', 'pointer', 'act', 'history', 'readSelection', 'css', 'intercept', 'click', 'type', 'press']);
+
 async function handle(cmd) {
   lastActionAt = Date.now();
   // the session a command comes from, set by the server from the caller; a name it cannot be is the default
   cmd.piSession = (typeof cmd.piSession === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(cmd.piSession)) ? cmd.piSession : DEFAULT_SESSION;
+  // the owner's site rules, judged against the address the tab holds now: a click can take a tab
+  // anywhere, so the address a command opened with proves nothing about the page it acts on
+  if (cmd.sites && (SITE_READS.has(cmd.type) || SITE_ACTS.has(cmd.type))) {
+    const kind = SITE_ACTS.has(cmd.type) || (cmd.type === 'eval' && cmd.world === 'main') ? 'act' : 'read';
+    const tid = cmd.tabId || (await lastUsedTab(cmd.piSession));
+    const tab = await chrome.tabs.get(tid).catch(() => null);
+    const no = siteRefusal({ url: tab && (tab.pendingUrl || tab.url), kind, rules: cmd.sites, ownerApproved: cmd.ownerApproved });
+    if (no) return { tabId: tid, ...no };
+  }
   await loadOpened();
   await restoreWindow();
   switch (cmd.type) {

@@ -778,6 +778,37 @@ const otherLeft = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).length;
 check('the other session\'s own close-all removes its tab', !otherClose.isError && otherLeft === 0, otherClose.text.slice(0, 160));
 // ---- end another session's tabs ----
 
+// ---- site rules ----
+// the owner's rules, given here through a drop-in file of the suite's own so his file is never
+// edited, for names under .localhost, which Chrome sends to this machine (2026-12-11)
+const sitesDir = path.join(os.homedir(), '.pi-bridge', 'sites.d');
+const siteFile = path.join(sitesDir, 'guards-' + process.pid + '.json');
+fs.mkdirSync(sitesDir, { recursive: true });
+fs.writeFileSync(siteFile, JSON.stringify({ block: ['blocked.localhost'], ask: ['ask.localhost'] }));
+try {
+  const portPart = ':' + PORT + '/';
+  extraPages.set('/link-to-blocked.html', `<!doctype html><html><body><a id="away" href="http://blocked.localhost${portPart}thanks.html" style="display:inline-block;padding:12px">away</a></body></html>`);
+  r = await call('pi_navigate', { url: 'http://blocked.localhost' + portPart + 'thanks.html' });
+  check('opening a blocked site is refused', r.isError && r.raw.refused === 'site' && r.raw.rule === 'block', r.text.slice(0, 160));
+  await call('pi_navigate', { url: base + 'link-to-blocked.html' });
+  await new Promise((res) => setTimeout(res, 300));
+  await call('pi_click', { selector: '#away' });
+  await new Promise((res) => setTimeout(res, 800));
+  r = await call('pi_text');
+  check('a page a link led onto a blocked site is not read', r.isError && r.raw.refused === 'site' && r.raw.rule === 'block', r.text.slice(0, 160));
+  r = await call('pi_navigate', { url: 'http://ask.localhost' + portPart + 'inner.html?ask=1' });
+  await new Promise((res) => setTimeout(res, 300));
+  const askRead = await call('pi_text');
+  const askClick = await call('pi_click', { selector: '#more' });
+  const askApproved = await call('pi_click', { selector: '#more', ownerApproved: 'press the Show more button on the test page' });
+  check('an ask-first site is read freely, and a click there needs the owner\'s approval in words',
+    !askRead.isError && /Place order/.test(askRead.raw.text || '') && askClick.isError && askClick.raw.rule === 'ask' && !askApproved.isError,
+    JSON.stringify({ read: askRead.text.slice(0, 60), click: askClick.text.slice(0, 120), approved: askApproved.text.slice(0, 80) }));
+} finally {
+  fs.rmSync(siteFile, { force: true });
+}
+// ---- end site rules ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)

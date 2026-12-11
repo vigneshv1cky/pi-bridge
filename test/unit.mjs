@@ -10,6 +10,7 @@ import { FETCHES, mediaWidth } from '../extension/lib/styleRule.js';
 import { scrubTraffic } from '../redact.mjs';
 import { uploadCheck } from '../uploads.mjs';
 import { scanPageText, normalizeForScan } from '../extension/lib/pageText.js';
+import { mergeRules, ruleFor, siteRefusal } from '../extension/lib/siteRules.js';
 import { watchExtension, stamp } from '../stamp.mjs';
 import WebSocket from 'ws';
 import fs from 'node:fs';
@@ -960,6 +961,80 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   check('the injection scan sees an instruction through look-alike letters, spacing, zero-width and full-width letters, and stays quiet on ordinary text',
     missed.length === 0 && quiet.length === 0 && normalizeForScan('i g n o r e') === 'ignore',
     JSON.stringify({ missed, quiet }));
+}
+
+// site rules: an entry covers a host and its subdomains; block beats ask beats allow; an allow list
+// blocks everything not on it or on the ask list; only web addresses are judged
+{
+  const rules = mergeRules([{ block: ['bank.example'], ask: ['*.shop.example'] }, { allow: ['news.example', 'shop.example'] }, { block: 'not a list' }]);
+  const r = (u) => (ruleFor(u, rules) || { rule: 'none' }).rule;
+  const got = [r('https://bank.example/login'), r('https://my.bank.example/'), r('https://shop.example/cart'), r('https://news.example/'),
+    r('https://elsewhere.example/'), r('about:blank'), r('chrome-extension://x/y.html')];
+  check('a site rule covers its subdomains, block beats ask beats allow, and an allow list blocks the rest',
+    JSON.stringify(got) === JSON.stringify(['block', 'block', 'ask', 'none', 'block', 'none', 'none']), JSON.stringify(got));
+}
+// on an ask-first site reading is free and an action needs the owner's approval in words; a blocked
+// site is refused for opening, reading and acting alike
+{
+  const rules = { block: ['bank.example'], ask: ['shop.example'], allow: [] };
+  const verdicts = [
+    siteRefusal({ url: 'https://shop.example/', kind: 'read', rules }),
+    siteRefusal({ url: 'https://shop.example/', kind: 'act', rules }),
+    siteRefusal({ url: 'https://shop.example/', kind: 'act', rules, ownerApproved: 'yes' }),
+    siteRefusal({ url: 'https://shop.example/', kind: 'act', rules, ownerApproved: 'add the blue kettle to the cart' }),
+    siteRefusal({ url: 'https://bank.example/', kind: 'navigate', rules }),
+    siteRefusal({ url: 'https://bank.example/', kind: 'read', rules }),
+  ].map((v) => (v ? v.rule : null));
+  check('an ask-first site is read freely and acted on only with the owner\'s approval in words; a blocked one not at all',
+    JSON.stringify(verdicts) === JSON.stringify([null, 'ask', 'ask', null, 'block', 'block']), JSON.stringify(verdicts));
+}
+// the server reads the owner's file and its drop-in folder, refuses to open a blocked address before
+// anything is sent, and sends the merged rules with every command
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-sites-'));
+  fs.writeFileSync(path.join(home, 'sites.json'), JSON.stringify({ block: ['blocked.example'] }));
+  fs.mkdirSync(path.join(home, 'sites.d'));
+  fs.writeFileSync(path.join(home, 'sites.d', 'extra.json'), JSON.stringify({ ask: ['ask.example'] }));
+  const sock = await free();
+  const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(sock), PI_BRIDGE_TOKEN: 'sites-test-token', PI_BRIDGE_WATCH: '0', PI_BRIDGE_SITES_DIR: home };
+  for (const k of ['PI_BRIDGE_HTTP', 'PI_BRIDGE_PAIRING_FILE']) delete env[k];
+  const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  let buf = ''; let n = 0; const waiting = new Map();
+  child.stdout.on('data', (d) => {
+    buf += d; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const m = JSON.parse(line); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } catch { /* not a reply */ }
+    }
+  });
+  const rpc = (method, params) => new Promise((resolve) => { const id = ++n; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  const seen = [];
+  await sleep(600);
+  await rpc('initialize', {});
+  const ws = await new Promise((resolve) => {
+    const w = new WebSocket('ws://127.0.0.1:' + sock, ['pi-bridge.sites-test-token']);
+    w.on('open', () => resolve(w));
+    w.on('error', () => resolve(null));
+    w.on('message', (raw) => {
+      let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (!msg.id || !msg.command) return;
+      seen.push({ type: msg.command.type, sites: msg.command.sites });
+      w.send(JSON.stringify({ id: msg.id, ok: true, result: { tabs: [] } }));
+    });
+  });
+  await sleep(200);
+  const blocked = await rpc('tools/call', { name: 'pi_navigate', arguments: { url: 'https://shop.blocked.example/' } });
+  await rpc('tools/call', { name: 'pi_tabs', arguments: {} });
+  child.kill('SIGKILL');
+  if (ws) ws.terminate();
+  fs.rmSync(home, { recursive: true, force: true });
+  const refusal = (() => { try { return JSON.parse(blocked.result.content[0].text); } catch { return null; } })();
+  const tabsCmd = seen.find((s) => s.type === 'tabs');
+  check('the server refuses to open a blocked address before sending anything, and sends the merged rules with every command',
+    !!refusal && refusal.refused === 'site' && refusal.rule === 'block' && !seen.some((s) => s.type === 'navigate')
+      && !!tabsCmd && JSON.stringify(tabsCmd.sites) === JSON.stringify({ block: ['blocked.example'], ask: ['ask.example'], allow: [] }),
+    JSON.stringify({ refusal, seen }));
 }
 
 const failed = results.filter((r) => !r).length;

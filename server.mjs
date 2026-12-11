@@ -12,6 +12,7 @@ import { writeStamp as writeBuildStamp, watchExtension, EXTENSION_DIR } from './
 import { createJournal } from './journal.mjs';
 import { scrubTraffic } from './redact.mjs';
 import { uploadCheck } from './uploads.mjs';
+import { mergeRules, siteRefusal } from './extension/lib/siteRules.js';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
 // Read from package.json beside this file so the version lives in one place.
@@ -445,6 +446,15 @@ const TOOLS = [
   { name: 'pi_close_all', description: 'Close the tabs in Pi\'s record and its own group that still sit in Pi\'s window or a Pi group, then remove its window when nothing else is in it. A recorded tab anywhere else is left open and reported as spared; it never sweeps the window, and the record plus the groups titled Pi are its only claims. Only this session\'s tabs: another agent\'s are left alone, and keep the window open. Everyone with confirm closes every session\'s tabs.', inputSchema: { type: 'object', properties: { everyone: { type: 'boolean', description: 'every session\'s tabs, not just this one\'s; needs confirm' }, confirm: { type: 'boolean' } } } },
 ];
 
+// the owner's approval, in his words, asked for by the agent in its session: needed for an action on
+// an ask-first site
+const OWNER_APPROVED = { type: 'string', description: 'the owner\'s approval in his words, asked for in your session: needed for an action on an ask-first site' };
+for (const t of TOOLS) {
+  if (['pi_click', 'pi_type', 'pi_press', 'pi_pointer', 'pi_act', 'pi_upload', 'pi_css', 'pi_eval', 'pi_read_selection', 'pi_history', 'pi_intercept'].includes(t.name)) {
+    t.inputSchema.properties = { ...(t.inputSchema.properties || {}), ownerApproved: OWNER_APPROVED };
+  }
+}
+
 const COMMAND = {
   pi_upload: 'upload', pi_download: 'download', pi_media: 'media', pi_bookmarks: 'bookmarks',
   pi_pointer: 'pointer', pi_watch: 'watch', pi_unwatch: 'unwatch', pi_network: 'network',
@@ -577,9 +587,39 @@ function deadAgentSessions(names) {
   });
 }
 
+// The owner's site rules (2026-12-11): ~/.pi-bridge/sites.json and every file in sites.d beside it,
+// read again whenever one of them changes. A drop-in file lets a test add rules of its own without
+// editing the owner's file. The rules travel with every command, so the extension judges the tab's
+// own address, which only it knows; addresses a command is about to open are judged here first.
+const SITES_HOME = process.env.PI_BRIDGE_SITES_DIR || path.join(os.homedir(), '.pi-bridge');
+let sitesSeen = { key: '', rules: null };
+function siteRules() {
+  const files = [path.join(SITES_HOME, 'sites.json')];
+  try {
+    for (const f of fs.readdirSync(path.join(SITES_HOME, 'sites.d')).sort()) if (f.endsWith('.json')) files.push(path.join(SITES_HOME, 'sites.d', f));
+  } catch { /* no drop-in folder */ }
+  const stamp = files.map((f) => { try { return f + ':' + fs.statSync(f).mtimeMs; } catch { return ''; } }).join('|');
+  if (stamp === sitesSeen.key) return sitesSeen.rules;
+  const sources = files.map((f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } });
+  const rules = mergeRules(sources);
+  sitesSeen = { key: stamp, rules: rules.block.length || rules.ask.length || rules.allow.length ? rules : null };
+  return sitesSeen.rules;
+}
+const OPENS = { pi_navigate: (a) => [a.url], pi_watch: (a) => [a.url], pi_json: (a) => [a.url], pi_collect: (a) => [a.startUrl],
+  pi_read_many: (a) => (Array.isArray(a.urls) ? a.urls : []), pi_download: (a) => [a.url] };
+
 async function callTool(name, args = {}, session = STDIO_SESSION) {
   // the session comes from the transport, never from the arguments, which any page text could shape
   args = { ...(args || {}), piSession: sessionName(session) };
+  const sites = siteRules();
+  if (sites) {
+    // an address a command is about to open is judged before anything is sent
+    for (const url of (OPENS[name] ? OPENS[name](args) : []).filter(Boolean)) {
+      const no = siteRefusal({ url, kind: 'navigate', rules: sites });
+      if (no) return { content: [{ type: 'text', text: JSON.stringify({ ...no, url: String(url).slice(0, 200) }) }], isError: true };
+    }
+    args = { ...args, sites };
+  }
   // the journal wraps the whole call: seven tools are answered in this process and used to
   // return before it, so a key did nothing for exactly the calls with no side effect
   // a key is a session's own: two agents that pick the same key are not one caller retrying
