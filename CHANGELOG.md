@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Thirty-three commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Thirty-four commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -56,10 +56,12 @@ Tools
 - The JSON catcher attaches through the shared helper. It used to attach the debugger itself, so page setup never ran and a page that raised a dialog before its fetch was never answered: measured on one such page, the call ended at the 45 s deadline with no body and no dialog recorded, and now returns the body in 2.1 s with the alert logged as dismissed.
 - The local-scheme exception is an argument of the command that asks for it, not a flag left on the lookup function. One deliberate exception no longer outlives its command and silently covers a later one.
 - The server, the handshake and the HAR creator report the version from `package.json` and the manifest. A client was told 0.1.0 by a build whose manifest said 0.2.0. A missing manifest now stops the server at startup instead of letting it report a guess.
+- The style tool builds its rule with the page's own CSS parser, and nothing it injects can reach an address. It joined the selector, property names and values into rule text and checked only the values, as typed: a selector or a property name could close the rule and open another, the media width went in unchecked, and `image-set()` or an escaped `url(` passed the pattern. All five reached the guard server on the old code. The selector must now parse as one rule with nothing inside it, each property goes in through `setProperty`, the value is judged as the browser serialises it, and the media width must be a number; the logic is in `extension/lib/styleRule.js`.
 - Two worker commands nothing sends are gone. One pointed every Pi tab at a blank page; the other did the same and then reloaded the extension, which clears the alarms that wake the new worker and so leaves the bridge dead until the owner reloads it by hand. No tool reached either, but any future caller of the socket could have.
 - Two declarations nothing called, the activation option three call sites passed to a helper that never read it, and the stale `extension/lib/build.json` are gone. The comment above the helper now describes what it does.
 
 Tests
+- Two guard assertions try five ways for a style to reach an address, each alone after a clear, and require an ordinary style to still apply; the first failed on all five against the code it replaces. Two unit assertions cover the value pattern on the browser's serialisation and the media width; the old pattern, on values as typed, missed all five it was tried with: `image-set()` with a string, an escaped `url(`, `src(`, `image(` and `element(`. Seventy-eight guard and forty-six unit assertions.
 - A parity assertion fails on any command the worker handles that the server never sends; it failed on the two removed. Twelve parity assertions.
 - Two guard assertions could pass without testing anything. The isolation check asked for a page variable on a page that defined none, so "the isolated world cannot see it" held in every world; it now runs on the guard page, which defines the variable, beside a new assertion that the page's own world sees it. The page-started download check accepted any cancellation in the extension's record, which outlives a run; it now counts only one made after its own click. Seventy-six guard assertions.
 - Eight unit assertions cover the record and close-all's list. Five of them failed against the code they replace.

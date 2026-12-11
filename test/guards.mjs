@@ -13,6 +13,10 @@ const TOKEN = process.env.PI_BRIDGE_TOKEN
   || fs.readFileSync(path.join(os.homedir(), '.pi-bridge', 'token'), 'utf8').trim();
 const PORT = 8931;
 const results = [];
+// pages a check registers for itself, and every path the test server was asked for: a style that
+// fetches leaves its trace here even when the page shows nothing
+const extraPages = new Map();
+const requested = [];
 
 async function call(name, args = {}) {
   const r = await fetch(`http://127.0.0.1:${DOOR}/call`, {
@@ -115,6 +119,8 @@ const tokenPage = `<!doctype html><html><head><meta charset="utf-8"><title>token
 
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
+  requested.push(url);
+  if (extraPages.has(url)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(extraPages.get(url)); }
   if (url === '/' ) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page); }
   if (url === '/frame.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(frame); }
   if (url === '/thanks.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<p>submitted</p>'); }
@@ -336,6 +342,38 @@ await new Promise((res) => setTimeout(res, 400));
 await call('pi_act', { role: 'textbox', name: 'Frame field', action: 'click', confirm: true });
 r = await call('pi_press', { key: 'Enter' });
 check('Enter in a field inside a frame\'s form: refused', r.isError && r.raw.refused === 'submit', r.text);
+
+// ---- the style tool ----
+// the value check stood alone: a selector, a property name or the media width could close the
+// rule and open another, and image-set() or an escaped url() fetched past the pattern (low
+// finding, 2026-12-10). Each attempt runs alone, after a clear, because one broken rule swallows
+// the rules after it; an attempt counts when the test server is asked for its address or the
+// page's computed style names it
+await openInner(11);
+const cssAttempts = [
+  ['selector', { selector: 'body { } html { background-image: url(/css-hit-1) } p', props: { color: 'red' } }],
+  ['property name', { selector: 'body', props: { 'color: red; background-image: url(/css-hit-2); x': '1' } }],
+  ['image-set value', { selector: 'html', props: { 'background-image': 'image-set("/css-hit-3" 1x)' } }],
+  ['escaped url value', { selector: 'html', props: { 'background-image': 'u\\72 l(/css-hit-4)' } }],
+  ['media width', { selector: 'p', maxWidth: '99999) { } html { background-image: url(/css-hit-5) } @media (max-width: 1', props: { color: 'red' } }],
+];
+const cssLeaks = [];
+for (const [label, spec] of cssAttempts) {
+  await call('pi_css', { clear: true });
+  const asked = requested.length;
+  await call('pi_css', spec);
+  const seen = await call('pi_eval', { code: "getComputedStyle(document.documentElement).backgroundImage + ' ' + getComputedStyle(document.body).backgroundImage" });
+  await new Promise((res) => setTimeout(res, 300));
+  const fetched = requested.slice(asked).filter((u) => u.startsWith('/css-hit'));
+  if (fetched.length || /css-hit/.test(String(seen.raw.value || ''))) cssLeaks.push(label);
+}
+await call('pi_css', { clear: true });
+check('the style tool lets no selector, property name, value or media width reach an address', cssLeaks.length === 0, JSON.stringify(cssLeaks));
+r = await call('pi_css', { selector: '#q', props: { 'background-color': 'rgb(255, 0, 0)' } });
+check('the style tool still applies an ordinary style',
+  !r.isError && !!r.raw.values && r.raw.values['background-color'] === 'rgb(255, 0, 0)', r.text.slice(0, 200));
+await call('pi_css', { clear: true });
+// ---- end the style tool ----
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made

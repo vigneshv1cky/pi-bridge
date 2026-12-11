@@ -6,6 +6,7 @@ import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.j
 import { createJournal } from '../journal.mjs';
 import { deadAttachment } from '../extension/lib/attachment.js';
 import { copyVerdict } from '../extension/lib/clipboard.js';
+import { FETCHES, mediaWidth } from '../extension/lib/styleRule.js';
 import { scrubTraffic } from '../redact.mjs';
 import { watchExtension } from '../stamp.mjs';
 import fs from 'node:fs';
@@ -506,6 +507,27 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   const onButton = keyRefusal({ kind: 'enter', typing: true, probe: { submits: true, inForm: true, singleLine: false } });
   check('a line break typed into a textarea or an editor is text; on a submit control it is a press',
     textarea === null && staleClick === null && !!onButton, JSON.stringify({ textarea, staleClick, onButton }));
+}
+
+// the style tool judges a value as the browser serialises it: every function that reaches an
+// address is caught in that form, and ordinary values pass
+{
+  const fetching = ['background-image: url("http://127.0.0.1/a") !important;', 'background-image: image-set(url("/a") 1x) !important;',
+    'background-image: -webkit-image-set(url("/a") 1x);', '--x: url(/a);', 'content: src("/a");', 'mask-image: image("/a");',
+    'background: element(#a);', 'background-image: cross-fade(url(a), url(b), 50%);'];
+  const plain = ['color: rgb(255, 0, 0) !important;', 'background-image: linear-gradient(red, blue) !important;',
+    'width: calc(10px + 2em);', 'font-family: "Image Set";', 'transition: transform 0.2s;', 'grid-template-areas: "a b";'];
+  const missed = fetching.filter((v) => !FETCHES.test(v));
+  const flagged = plain.filter((v) => FETCHES.test(v));
+  check('a style value that reaches an address is caught as the browser writes it, and an ordinary one is not',
+    missed.length === 0 && flagged.length === 0, JSON.stringify({ missed, flagged }));
+}
+// the media width is a number of pixels or nothing; it was pasted into the rule as given
+{
+  const got = ['600', 600, ' 320 ', undefined, 0].map((v) => mediaWidth(v).width);
+  const refused = ['1) { } html { background: red } @media (max-width: 1', -5, '12px', 'NaN', 1e9].map((v) => !!mediaWidth(v).refused);
+  check('a media width is a number of pixels or none, and anything else is refused',
+    JSON.stringify(got) === JSON.stringify([600, 600, 320, null, null]) && refused.every(Boolean), JSON.stringify({ got, refused }));
 }
 
 const failed = results.filter((r) => !r).length;
