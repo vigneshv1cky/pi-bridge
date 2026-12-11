@@ -104,6 +104,14 @@ const dialogClosePage = `<!doctype html><html><head><meta charset="utf-8"><title
 <svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 2 L14 14 M14 2 L2 14" stroke="black" stroke-width="2"/></svg></button></form></dialog>
 </body></html>`;
 
+// a page that fetches a token response for itself: one value shaped like a token, one opaque
+// refresh token that no shape catches, and one ordinary field that must survive the scrubbing
+const tokenBody = JSON.stringify({ access_token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwaS1ndWFyZCJ9.c2lnbmF0dXJlLXRlc3Q',
+  refresh_token: 'opaque-refresh-7f3a9c2e1b', name: 'visible-value' });
+const tokenPage = `<!doctype html><html><head><meta charset="utf-8"><title>token fetch</title></head><body>
+<p>signed in</p><script>fetch('/api/token').then((r) => r.json()).then(() => { document.title = 'token fetched'; });</script>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/' ) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page); }
@@ -116,6 +124,8 @@ const server = http.createServer((req, res) => {
   if (url === '/api/orders') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   if (url === '/dialog-fetch.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(dialogPage); }
   if (url === '/inner.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(innerPage); }
+  if (url === '/api/token') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(tokenBody); }
+  if (url === '/token.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(tokenPage); }
   if (url === '/component.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(componentPage); }
   if (url === '/dialog-close.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(dialogClosePage); }
   res.writeHead(404).end('no');
@@ -534,6 +544,19 @@ const rewatch = await call('pi_watch', { url: base + '?rewatch=1', settle: 600 }
 check('a tab watched a second time records its traffic', !rewatch.isError && rewatch.raw.requests > 0, rewatch.text.slice(0, 120));
 await call('pi_unwatch');
 
+// a token response read back through the watcher: the network reply and the HAR export both
+// scrub it, the shaped value and the opaque refresh token alike, and keep the ordinary field
+await call('pi_watch', { url: base + 'token.html', settle: 800 });
+const net = await call('pi_network', { withBodies: true, filter: 'api/token' });
+const tokenRow = ((net.raw && net.raw.rows) || []).find((x) => x.type === 'response' && x.body);
+const rowBody = tokenRow ? String(tokenRow.body) : '';
+const harAll = await call('pi_har', {});
+const harEntry = ((harAll.raw && harAll.raw.har && harAll.raw.har.log.entries) || []).find((e) => /api\/token/.test(e.request.url));
+const harBody = harEntry && harEntry.response.content ? String(harEntry.response.content.text || '') : '';
+const scrubbed = (s) => !!s && s.includes('visible-value') && !s.includes('eyJhbGci') && !s.includes('opaque-refresh-7f3a9c2e1b');
+check('a token response is scrubbed in network replies and in the HAR, and its ordinary fields kept',
+  scrubbed(rowBody) && scrubbed(harBody), JSON.stringify({ row: rowBody.slice(0, 140), har: harBody.slice(0, 140) }));
+await call('pi_unwatch');
 
 // eval runs in an isolated world by default, and the main world needs a yes
 r = await call('pi_eval', { code: 'document.title' });

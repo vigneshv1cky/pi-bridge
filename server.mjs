@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { writeStamp as writeBuildStamp, watchExtension, EXTENSION_DIR } from './stamp.mjs';
 import { createJournal } from './journal.mjs';
+import { scrubTraffic } from './redact.mjs';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
 // Read from package.json beside this file so the version lives in one place.
@@ -448,35 +449,7 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-// ---- M4: page data can carry secrets, so the obvious ones are redacted ---------
-const SENSITIVE_KEY = /(token|secret|password|passwd|api[-_]?key|auth|session|sig|signature|credential|cookie|bearer)/i;
-const TOKEN_SHAPES = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-  /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{8,}/g,
-  /\b(ghp|gho|ghs)_[A-Za-z0-9]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-];
-
-function redactText(text) {
-  if (typeof text !== 'string' || !text) return text;
-  let out = text.slice(0, 200000);
-  for (const re of TOKEN_SHAPES) out = out.replace(re, '[redacted]');
-  return out;
-}
-
-function redactUrl(url) {
-  const raw = String(url || '');
-  try {
-    const u = new URL(raw);
-    let touched = false;
-    for (const key of [...u.searchParams.keys()]) {
-      if (SENSITIVE_KEY.test(key)) { u.searchParams.set(key, '[redacted]'); touched = true; }
-    }
-    if (u.username || u.password) { u.username = ''; u.password = ''; touched = true; }
-    return touched ? u.toString() : raw;
-  } catch { return raw; }
-}
+// ---- M4: page data can carry secrets, so the obvious ones are redacted: see redact.mjs ----
 
 // ---- A: a retry must not repeat the action --------------------------------------
 // A dropped socket invites a retry, and nothing downstream can tell a retry from a
@@ -788,17 +761,7 @@ async function callToolInner(name, args = {}) {
     return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
   }
   // anything that carries page traffic is redacted before it reaches the transcript
-  if (['pi_network', 'pi_har', 'pi_console'].includes(name)) {
-    if (Array.isArray(result.rows)) result.rows = result.rows.map((r) => ({ ...r, url: r.url ? redactUrl(r.url) : r.url }));
-    if (Array.isArray(result.console)) result.console = result.console.map((c) => ({ ...c, text: redactText(c.text) }));
-    if (Array.isArray(result.errors)) result.errors = result.errors.map((c) => ({ ...c, text: redactText(c.text) }));
-    if (result.har && result.har.log && Array.isArray(result.har.log.entries)) {
-      result.har.log.entries = result.har.log.entries.map((e) => ({ ...e,
-        request: { ...e.request, url: redactUrl(e.request.url) },
-        response: { ...e.response, content: { ...e.response.content, text: redactText(e.response.content.text) } } }));
-    }
-    result.redacted = 'sensitive query values, bearer tokens, JWTs, provider keys and userinfo become [redacted]';
-  }
+  scrubTraffic(name, result);
   // a tool that builds its own content — several images, for instance — passes it through
   if (result.raw && Array.isArray(result.content)) return { content: result.content };
   if (result.dataUrl) return { content: [{ type: 'image', data: String(result.dataUrl).split(',')[1], mimeType: 'image/jpeg' }] };

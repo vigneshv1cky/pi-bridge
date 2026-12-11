@@ -6,6 +6,7 @@ import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.j
 import { createJournal } from '../journal.mjs';
 import { deadAttachment } from '../extension/lib/attachment.js';
 import { copyVerdict } from '../extension/lib/clipboard.js';
+import { scrubTraffic } from '../redact.mjs';
 import { watchExtension } from '../stamp.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -241,6 +242,21 @@ const slowStore = (initial) => {
   const none = deletionOutcome(['1', '2'], []);
   check('a deletion that failed, wholly or in part, is reported as a failure',
     total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
+}
+
+// ---- secrets in page traffic -------------------------------------------------------
+// A token response: one value shaped like a token, one opaque refresh token that no shape catches,
+// and one ordinary field that must survive. The network reply and the HAR export scrub alike.
+{
+  const body = JSON.stringify({ access_token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwaS1ndWFyZCJ9.c2lnbmF0dXJlLXRlc3Q',
+    refresh_token: 'opaque-refresh-7f3a9c2e1b', name: 'visible-value' });
+  const clean = (s) => typeof s === 'string' && s.includes('visible-value') && !s.includes('eyJhbGci') && !s.includes('opaque-refresh-7f3a9c2e1b');
+  const net = scrubTraffic('pi_network', { rows: [{ type: 'response', url: 'https://example.com/api/token', body }] });
+  const har = scrubTraffic('pi_har', { har: { log: { entries: [{ request: { url: 'https://example.com/api/token' },
+    response: { content: { text: body } } }] } } });
+  check('a token response is scrubbed in network replies and in the HAR, and its ordinary fields kept',
+    clean(net.rows[0].body) && clean(har.har.log.entries[0].response.content.text),
+    JSON.stringify({ network: net.rows[0].body.slice(0, 120), har: har.har.log.entries[0].response.content.text.slice(0, 120) }));
 }
 
 // ---- reading back what the app copied --------------------------------------------

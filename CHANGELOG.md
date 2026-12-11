@@ -45,6 +45,7 @@ Submissions
 - The pagination walk, key presses and pointer actions list `confirm` in their schemas; all three already asked for it in their refusals.
 
 Tools
+- Response bodies in network replies are scrubbed, as the HAR export's were, and both now blank any field named like a credential, in JSON or form-encoded text and in a body cut short. The network reply passed bodies through untouched, and both left an opaque refresh token alone because it has no known shape. The scrubbing moved to `redact.mjs`.
 - Reading a selection returns the clipboard only when the copy is proved, by the app's copy event or by a clipboard read before the copy that has changed since. A first read that failed skipped the only comparison, so whatever the clipboard held, a password the owner had copied included, came back as the page's text.
 - Reopening a closed tab or window needs force and confirm together. Chrome reopens outside Pi's window and may bring what it reopens to the front, and any listed id was reopened on request, the owner's windows included; an id that names nothing Chrome remembers is now an error, where it used to reach Chrome as an empty id.
 - A reset keeps a tab that refused to close in the record and reports it, the rule close-all and the single close already kept. It cleared the record afterwards, refused tabs and all, while the stored copy kept them, so the two disagreed until the worker restarted; it now also keeps Pi's window while such a tab is in it.
@@ -61,6 +62,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- A guard assertion reads a page's token response back through the network reply and the HAR, and a unit assertion does the same offline; both failed before the fix. Seventy-five guard and forty-three unit assertions.
 - A guard assertion presses Enter in a field inside a frame's form, which submitted before the fix; a unit assertion covers which frame answers. Seventy-four guard and forty-two unit assertions.
 - A unit assertion requires proof of the copy before a clipboard read counts; it failed against the code it replaces. Forty-one unit assertions.
 - A unit assertion requires force and confirm to reopen, and an error for an unknown id; it failed against the code it replaces. Forty unit assertions.
