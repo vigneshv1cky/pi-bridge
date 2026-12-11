@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -57,6 +57,8 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PAS
 // names tabs that are gone, and its numbers are handed out again, to the owner's tabs as well.
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the stored record pairs each tab with its session since 2026-12-11; these checks are about which tabs
+const storedIds = (box) => (box.stored || []).map((e) => (Array.isArray(e) ? e[0] : e));
 const memoryStore = (initial) => {
   const box = { stored: initial };
   return { box, read: async () => box.stored, write: async (ids) => { box.stored = ids; } };
@@ -94,7 +96,7 @@ const slowStore = (initial) => {
   record.browserStarted();
   record.mark(7);
   await settle();
-  check('a tab opened after a browser start is the only one stored', JSON.stringify(store.box.stored) === '[7]', JSON.stringify(store.box.stored));
+  check('a tab opened after a browser start is the only one stored', JSON.stringify(storedIds(store.box)) === '[7]', JSON.stringify(store.box.stored));
 }
 {
   // inside one browser session the durable copy is the point: a reload must not lose it
@@ -113,7 +115,7 @@ const slowStore = (initial) => {
   await loading;
   await settle();
   check('a tab closed while the record is read does not come back from storage',
-    !record.ids.has(41) && record.ids.has(42) && JSON.stringify(store.box.stored) === '[42]',
+    !record.ids.has(41) && record.ids.has(42) && JSON.stringify(storedIds(store.box)) === '[42]',
     JSON.stringify({ ids: [...record.ids], stored: store.box.stored }));
 }
 
@@ -603,6 +605,58 @@ const slowStore = (initial) => {
     stampAtRequest >= askedAt, JSON.stringify({ askedAt, stampAtRequest }));
 }
 
+// ---- the session a call comes from -----------------------------------------------
+// A copy on spare ports, with a door and a stand-in extension that notes the session each command
+// carries: a stdio call is the session its environment names, a door call the one its header
+// names, a door call naming none the default session, and a session written into a tool's own
+// arguments counts for nothing, since page text can shape those.
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-session-'));
+  const sock = await free(); const door = await free();
+  const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(sock), PI_BRIDGE_HTTP: '1', PI_BRIDGE_HTTP_PORT: String(door),
+    PI_BRIDGE_TOKEN: 'session-test-token', PI_BRIDGE_WATCH: '0', PI_SESSION_ID: 'stdio-session' };
+  delete env.PI_BRIDGE_SESSION;
+  delete env.PI_BRIDGE_PAIRING_FILE;
+  const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  let buf = ''; let n = 0; const waiting = new Map();
+  child.stdout.on('data', (d) => {
+    buf += d; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const m = JSON.parse(line); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } catch { /* not a reply */ }
+    }
+  });
+  const rpc = (method, params) => new Promise((resolve) => { const id = ++n; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  const seen = [];
+  await sleep(600);
+  await rpc('initialize', {});
+  const ws = await new Promise((resolve) => {
+    const w = new WebSocket('ws://127.0.0.1:' + sock, ['pi-bridge.session-test-token']);
+    w.on('open', () => resolve(w));
+    w.on('error', () => resolve(null));
+    w.on('message', (raw) => {
+      let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (!msg.id || !msg.command) return;
+      if (msg.command.type === 'tabs') seen.push(msg.command.piSession);
+      w.send(JSON.stringify({ id: msg.id, ok: true, result: { tabs: [] } }));
+    });
+  });
+  await sleep(200);
+  const viaDoor = (headers, args = {}) => fetch('http://127.0.0.1:' + door + '/call', { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-pi-token': 'session-test-token', ...headers }, body: JSON.stringify({ name: 'pi_tabs', args }) }).then((r) => r.json());
+  await rpc('tools/call', { name: 'pi_tabs', arguments: {} });
+  await viaDoor({ 'x-pi-session': 'door-session' });
+  await viaDoor({});
+  await rpc('tools/call', { name: 'pi_tabs', arguments: { piSession: 'forged' } });
+  await viaDoor({ 'x-pi-session': 'door-session' }, { piSession: 'forged' });
+  child.kill('SIGKILL');
+  if (ws) ws.terminate();
+  fs.rmSync(home, { recursive: true, force: true });
+  check('a call carries the session of its stdio client or its door header, the default without one, and never one from its arguments',
+    JSON.stringify(seen) === JSON.stringify(['stdio-session', 'door-session', 'default', 'stdio-session', 'door-session']), JSON.stringify(seen));
+}
+
 // ---- the retry journal ----------------------------------------------------------
 // A key exists so that a retry cannot act twice; a refusal acted on nothing, and a retry that
 // arrives while the first call is still running is the case the key is for.
@@ -780,6 +834,57 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   check('a frame that cannot be asked, goes too deep, or could not be mapped leaves the press refused',
     silent === null && thrown === null && endless === null && !!unmapped && unmapped.inFrame === true && refused.every(Boolean),
     JSON.stringify({ silent, thrown, endless, unmapped, refused }));
+}
+
+// ---- sessions ------------------------------------------------------------------------
+// Every tab belongs to the session that opened it: the record stores the pair, a list written
+// before sessions reads as the default session, and a tab marked while the stored copy is read
+// keeps the session it was marked with
+{
+  const box = { stored: [3, [4, 'guards-1']], release: null };
+  const store = { read: () => new Promise((r) => { box.release = () => r(box.stored); }), write: async (list) => { box.stored = list; } };
+  const record = createTabRecord(store);
+  const loading = record.load();
+  // the read starts a tick later; the marks below land while it is still open
+  await sleep(5);
+  record.mark(4, 'agent-a');
+  record.mark(5, 'agent-a');
+  box.release();
+  await loading;
+  await sleep(10);
+  const stored = new Map((box.stored || []).map((e) => (Array.isArray(e) ? e : [e, '?'])));
+  check('the record keeps each tab\'s session, reads an old list as the default session, and a mark made during the read wins',
+    record.sessionOf(3) === DEFAULT_SESSION && record.sessionOf(4) === 'agent-a' && record.sessionOf(5) === 'agent-a'
+      && JSON.stringify(record.idsOf('agent-a').sort()) === '[4,5]' && stored.get(3) === DEFAULT_SESSION && stored.get(4) === 'agent-a',
+    JSON.stringify({ stored: box.stored, a: record.idsOf('agent-a'), d: record.idsOf(DEFAULT_SESSION) }));
+}
+// a session's default tab and a tab it reuses are its own, however recently another session used one
+{
+  const opened = new Set([1, 2]);
+  const sessions = new Map([[1, 'guards-1'], [2, 'agent-a']]);
+  const sessionOf = (id) => sessions.get(id) || DEFAULT_SESSION;
+  const tabs = [{ id: 1, windowId: 9 }, { id: 2, windowId: 9 }];
+  const lastUsed = new Map([[1, 100], [2, 200]]);
+  const forGuards = pickDefaultTab({ lastUsed, opened, tabs, agentWindow: 9, session: 'guards-1', sessionOf });
+  const forAgent = pickDefaultTab({ lastUsed, opened, tabs, agentWindow: 9, session: 'agent-a', sessionOf });
+  const forNobody = pickDefaultTab({ lastUsed, opened, tabs, agentWindow: 9, session: 'someone-else', sessionOf });
+  const idle = pickIdleTab({ tabs, opened, lastUsed, now: 10000, idleMs: 1000, session: 'guards-1', sessionOf });
+  check('a session\'s default tab and its reused tab are its own',
+    forGuards === 1 && forAgent === 2 && forNobody === undefined && idle && idle.id === 1,
+    JSON.stringify({ forGuards, forAgent, forNobody, idle: idle && idle.id }));
+}
+// close-all keeps Pi's window while another session's tab is in it, and removes it when only the keeper is left
+{
+  const opened = new Set([1, 2]);
+  const sessionOf = (id) => (id === 2 ? 'agent-a' : 'guards-1');
+  const withOther = windowMayClose({ left: [{ id: 2 }, { id: 99 }], keeperTabId: 99, opened, session: 'guards-1', sessionOf });
+  const keeperOnly = windowMayClose({ left: [{ id: 99 }], keeperTabId: 99, opened, session: 'guards-1', sessionOf });
+  const stranger = windowMayClose({ left: [{ id: 7 }], keeperTabId: 99, opened, session: 'guards-1', sessionOf });
+  const refusedOne = windowMayClose({ left: [], keeperTabId: 99, opened, session: 'guards-1', sessionOf, refused: [1] });
+  const groupLeft = windowMayClose({ left: [], keeperTabId: 99, opened, session: 'guards-1', sessionOf, groupsLeft: 1 });
+  check('close-all keeps Pi\'s window while another session\'s tab, a stranger, a refused tab or a group is in it',
+    withOther === false && keeperOnly === true && stranger === false && refusedOne === false && groupLeft === false,
+    JSON.stringify({ withOther, keeperOnly, stranger, refusedOne, groupLeft }));
 }
 
 const failed = results.filter((r) => !r).length;

@@ -20,7 +20,11 @@ printf '{"name":"%s","args":%s}' "$tool" "$args" > "$req"
 TOKEN=$(cat "$HOME/.pi-bridge/token" 2>/dev/null)
 # no overall time limit: a call takes as long as its tool, and one abandoned early was then sent
 # again below while the first was still running
-printf 'x-pi-token: %s\n' "$TOKEN" | curl -s --connect-timeout 2 -X POST "http://127.0.0.1:$port/call" \
+# the session this shell belongs to, so the bridge keeps its tabs apart from another agent's: the
+# harness's session id, or PI_BRIDGE_SESSION; a name the bridge would not accept is left out
+session=${PI_BRIDGE_SESSION:-$PI_SESSION_ID}
+case $session in (*[!A-Za-z0-9._:-]*|'') session=default ;; esac
+printf 'x-pi-token: %s\nx-pi-session: %s\n' "$TOKEN" "$session" | curl -s --connect-timeout 2 -X POST "http://127.0.0.1:$port/call" \
   -H 'content-type: application/json' -H @- --data-binary @"$req" -o "$out"
 code=$?
 case $code in

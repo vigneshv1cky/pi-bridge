@@ -9,17 +9,26 @@ import { closeTabs } from './closeTabs.js';
 // handed out again, to the owner's tabs as well. Before 2026-12-10 nothing cleared it, so the
 // first close-all after a restart could close whichever of his tabs had inherited a number.
 
+// Every tab in the record belongs to the session that opened it (2026-12-11). Sessions share one
+// window and one record, and until then one session's close-all, default tab and tab reuse drew on
+// another's tabs: a guard run closed a tab another agent was working in. A caller that names no
+// session is the default session, which is everything that existed before.
+export const DEFAULT_SESSION = 'default';
+
 // The record, read once from `store` and written back on every change.
-//   store.read()      the stored list, or a promise of it
-//   store.write(ids)  replaces the stored list
+//   store.read()        the stored list, or a promise of it: [id, session] pairs, or bare ids
+//                       written before sessions existed, which belong to the default session
+//   store.write(list)   replaces the stored list
 export function createTabRecord(store) {
   const ids = new Set();
+  const sessions = new Map();   // id -> the session that opened it
   let reading = null;        // the one read of the stored copy, shared by every caller
   let ready = false;         // the stored copy is merged, or deliberately set aside
   let generation = 0;        // a browser start bumps it, so a read begun before the start is discarded
   let dirty = false;         // changed while the stored copy was still being read
   const dropped = new Set(); // closed while the stored copy was still being read
-  const write = () => Promise.resolve().then(() => store.write([...ids])).catch(() => undefined);
+  const write = () => Promise.resolve()
+    .then(() => store.write([...ids].map((id) => [id, sessions.get(id) || DEFAULT_SESSION]))).catch(() => undefined);
   return {
     ids,
     load() {
@@ -28,7 +37,13 @@ export function createTabRecord(store) {
         reading = (async () => {
           const kept = await Promise.resolve().then(() => store.read()).catch(() => null);
           if (gen === generation && Array.isArray(kept)) {
-            for (const id of kept) if (Number.isInteger(id) && !dropped.has(id)) ids.add(id);
+            for (const entry of kept) {
+              const [id, session] = Array.isArray(entry) ? entry : [entry, DEFAULT_SESSION];
+              if (!Number.isInteger(id) || dropped.has(id)) continue;
+              ids.add(id);
+              // a tab marked during the read already names its session, which is the newer word
+              if (!sessions.has(id)) sessions.set(id, typeof session === 'string' && session ? session : DEFAULT_SESSION);
+            }
           }
           dropped.clear();
           ready = true;
@@ -39,14 +54,16 @@ export function createTabRecord(store) {
       }
       return reading;
     },
-    mark(id) {
+    mark(id, session = DEFAULT_SESSION) {
       if (ids.has(id)) return;
       ids.add(id);
+      sessions.set(id, session);
       dropped.delete(id);
       if (ready) write(); else dirty = true;
     },
     unmark(id) {
       const had = ids.delete(id);
+      sessions.delete(id);
       if (!ready) { dropped.add(id); dirty = true; return; }
       if (had) write();
     },
@@ -54,12 +71,15 @@ export function createTabRecord(store) {
     browserStarted() {
       generation++;
       ids.clear();
+      sessions.clear();
       dropped.clear();
       dirty = false;
       ready = true;
       if (!reading) reading = Promise.resolve();
       write();
     },
+    sessionOf(id) { return sessions.get(id) || DEFAULT_SESSION; },
+    idsOf(session) { return [...ids].filter((id) => (sessions.get(id) || DEFAULT_SESSION) === session); },
   };
 }
 
@@ -109,11 +129,13 @@ const inPis = (t, { agentWindow, piGroupId, piGroupIds }) =>
 // The tab a call that names none acts on: the most recently used tab in the record, while it still
 // sits where Pi's tabs are. A recorded tab the owner has taken into his own window is spared by
 // close-all and is his; until 2026-12-10 the next call naming no tab acted on it there.
-export function pickDefaultTab({ lastUsed, opened, tabs = [], agentWindow, piGroupId, piGroupIds }) {
+//   session, sessionOf  with both, only a tab of that session is the default
+export function pickDefaultTab({ lastUsed, opened, tabs = [], agentWindow, piGroupId, piGroupIds, session, sessionOf }) {
   const where = new Map(tabs.map((t) => [t.id, t]));
   let best, when = -Infinity;
   for (const [id, t] of lastUsed) {
     if (!opened.has(id) || t < when) continue;
+    if (session !== undefined && sessionOf && sessionOf(id) !== session) continue;
     const tab = where.get(id);
     if (!tab || !inPis(tab, { agentWindow, piGroupId, piGroupIds })) continue;
     best = id; when = t;
@@ -149,10 +171,27 @@ export async function resetTabs(ids, { ungroup, remove, unmark }) {
 // a recording, an interception rule or an armed upload belongs to the tab rather than the page,
 // so until 2026-12-10 a tab reused for another page carried it there: requests on the new page
 // failed by the old rule, and a watch mixed two pages under one tab.
-//   busy  the ids of tabs something is still attached to
-export function pickIdleTab({ tabs = [], opened, lastUsed, now, idleMs, busy }) {
+//   busy                the ids of tabs something is still attached to
+//   session, sessionOf  with both, only a tab of that session is reused
+export function pickIdleTab({ tabs = [], opened, lastUsed, now, idleMs, busy, session, sessionOf }) {
   return tabs.find((t) => t.id && opened.has(t.id) && !(busy && busy.has(t.id))
+    && (session === undefined || !sessionOf || sessionOf(t.id) === session)
     && now - (lastUsed.get(t.id) || 0) >= idleMs);
+}
+
+// Whether close-all may remove Pi's window once a session's tabs have gone: not while a group
+// survives in it, a tab refused to close, a tab in it is nobody's in the record, or a tab in it
+// belongs to another session. The last was added with sessions (2026-12-11): another session's tab
+// is in the record, so it never counted as a stranger, and removing the window would close it.
+//   left  the tabs still in the window
+export function windowMayClose({ left = [], keeperTabId, opened, session, sessionOf, groupsLeft = 0, refused = [] }) {
+  if (groupsLeft || refused.length) return false;
+  for (const t of left) {
+    if (t.id === keeperTabId) continue;
+    if (!opened.has(t.id)) return false;
+    if (session !== undefined && sessionOf && sessionOf(t.id) !== session) return false;
+  }
+  return true;
 }
 
 // What close-all may close: the tabs in the record and in Pi's group, never the keeper, and only

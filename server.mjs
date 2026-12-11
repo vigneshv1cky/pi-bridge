@@ -286,8 +286,8 @@ const TOOLS = [
   { name: 'pi_close_stray', description: 'Close windows left behind by an earlier session, but only where every tab in the window is both in Pi\'s tab record and in a Pi group. Both proofs are required, because either alone can be true of a window the owner is using, and a window holding anything of his is left alone. Requires confirm.',
     inputSchema: { type: 'object', properties: {
       confirm: { type: 'boolean', description: 'required: this closes windows' } }, required: ['confirm'] } },
-  { name: 'pi_reset', description: 'Close every tab and window Pi opened, including windows left behind by earlier sessions. Use it when the tab strip is full of empty Pi groups.',
-    inputSchema: { type: 'object', properties: {} } },
+  { name: 'pi_reset', description: 'Close every tab and window this session opened, including windows left behind by earlier runs. Use it when the tab strip is full of empty Pi groups. Each agent session has its own tabs; everyone with confirm resets every session\'s.',
+    inputSchema: { type: 'object', properties: { everyone: { type: 'boolean', description: 'every session\'s tabs, not just this one\'s; needs confirm' }, confirm: { type: 'boolean' } } } },
   { name: 'pi_extract', description: 'Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attribute, so "@href" returns the link.',
     inputSchema: { type: 'object', properties: {
       container: { type: 'string' },
@@ -436,13 +436,13 @@ const TOOLS = [
       tabId: { type: 'number' } } } },
   { name: 'pi_screenshot', description: 'Screenshot the page Pi has open, as a JPEG data URL. Set fullPage to capture the whole scroll length.',
     inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, fullPage: { type: 'boolean' } } } },
-  { name: 'pi_tabs', description: 'List the tabs Pi opened. Never includes the owner\'s tabs.',
-    inputSchema: { type: 'object', properties: {} } },
+  { name: 'pi_tabs', description: 'List the tabs this session opened. Never includes the owner\'s tabs. With all, every session\'s tabs, each named by its session, which shows whether another agent is working.',
+    inputSchema: { type: 'object', properties: { all: { type: 'boolean' } } } },
   { name: 'pi_close', description: 'Close one tab Pi opened. A tab outside Pi\'s record is refused rather than closed; closing someone else\'s needs force and confirm together, and both are passed as true.', inputSchema: { type: 'object', properties: {
     tabId: { type: 'number' },
     force: { type: 'boolean', description: 'close a tab the record does not own; requires confirm as well' },
     confirm: { type: 'boolean', description: 'the explicit yes that force requires' } }, required: ['tabId'] } },
-  { name: 'pi_close_all', description: 'Close the tabs in Pi\'s record and its own group that still sit in Pi\'s window or a Pi group, then remove its window when nothing else is in it. A recorded tab anywhere else is left open and reported as spared; it never sweeps the window, and the record plus the groups titled Pi are its only claims.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'pi_close_all', description: 'Close the tabs in Pi\'s record and its own group that still sit in Pi\'s window or a Pi group, then remove its window when nothing else is in it. A recorded tab anywhere else is left open and reported as spared; it never sweeps the window, and the record plus the groups titled Pi are its only claims. Only this session\'s tabs: another agent\'s are left alone, and keep the window open. Everyone with confirm closes every session\'s tabs.', inputSchema: { type: 'object', properties: { everyone: { type: 'boolean', description: 'every session\'s tabs, not just this one\'s; needs confirm' }, confirm: { type: 'boolean' } } } },
 ];
 
 const COMMAND = {
@@ -555,10 +555,22 @@ function ffmpeg(args, dir) {
   });
 }
 
-async function callTool(name, args = {}) {
+// The session a call comes from (2026-12-11). Each agent session gets tabs of its own, so one
+// session's close-all, default tab and tab reuse leave another's alone. A stdio client is the
+// session its environment names: the harness's session id, or PI_BRIDGE_SESSION; the HTTP door
+// takes the x-pi-session header; and a copy that forwards to the door passes its own on. A caller
+// that names none is the default session, which is how every call worked before.
+const SESSION_NAME = /^[A-Za-z0-9._:-]{1,80}$/;
+const sessionName = (s) => (typeof s === 'string' && SESSION_NAME.test(s) ? s : 'default');
+const STDIO_SESSION = sessionName(process.env.PI_BRIDGE_SESSION || process.env.PI_SESSION_ID);
+
+async function callTool(name, args = {}, session = STDIO_SESSION) {
+  // the session comes from the transport, never from the arguments, which any page text could shape
+  args = { ...(args || {}), piSession: sessionName(session) };
   // the journal wraps the whole call: seven tools are answered in this process and used to
   // return before it, so a key did nothing for exactly the calls with no side effect
-  const key = args.idempotencyKey ? name + '|' + String(args.idempotencyKey) : null;
+  // a key is a session's own: two agents that pick the same key are not one caller retrying
+  const key = args.idempotencyKey ? name + '|' + args.piSession + '|' + String(args.idempotencyKey) : null;
   return journal.run(key, () => callToolInner(name, args));
 }
 
@@ -579,7 +591,7 @@ async function callToolInner(name, args = {}) {
     let reply = null;
     try {
       const res = await fetch(proxyTo, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN, 'x-pi-session': args.piSession || 'default' },
         body: JSON.stringify({ name, args }),
       });
       const body = await res.text();
@@ -663,7 +675,7 @@ async function callToolInner(name, args = {}) {
   }
   if (name === 'pi_snapshot') {
     const label = String(args.name || 'default');
-    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true, withUrl: true });
+    const r = await send({ type: 'text', tabId: args.tabId, limit: 400000, plain: true, withUrl: true, piSession: args.piSession });
     const why = innerRefusal(r);
     if (!r.ok || why) return { content: [{ type: 'text', text: (why && why.why) || r.error || 'could not read the page' }], isError: true };
     const lines = String((r.result && r.result.text) || '').split('\n').map((x) => x.trim()).filter(Boolean);
@@ -683,7 +695,7 @@ async function callToolInner(name, args = {}) {
     const label = String(args.name || 'default');
     const before = snapshots.get(label);
     if (!before) return { content: [{ type: 'text', text: 'no snapshot called ' + label + ': call pi_snapshot first' }], isError: true };
-    const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, plain: true, withUrl: true });
+    const r = await send({ type: 'text', tabId: args.tabId || before.tabId, limit: 400000, plain: true, withUrl: true, piSession: args.piSession });
     const whyText = innerRefusal(r);
     if (!r.ok || whyText) return { content: [{ type: 'text', text: (whyText && whyText.why) || r.error || 'could not read the page' }], isError: true };
     const nowUrl = (r.result && r.result.url) || null;
@@ -709,7 +721,7 @@ async function callToolInner(name, args = {}) {
     const dir = path.join(recordRoot(), session);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { fs.chmodSync(dir, 0o700); } catch { /* best effort on an existing folder */ }
-    const r = await send({ type: 'recordStart', session, tabId: args.tabId, width: args.width, quality: args.quality });
+    const r = await send({ type: 'recordStart', session, tabId: args.tabId, width: args.width, quality: args.quality, piSession: args.piSession });
     const whyStart = innerRefusal(r);
     // a second start answers ok:false inside a successful envelope, and used to be reported
     // as started, with a folder created for a recording that did not exist
@@ -1002,7 +1014,8 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
     req.on('end', async () => {
       try {
         const { name, args } = JSON.parse(body || '{}');
-        const out = await callTool(name, args || {});
+        // a door call naming no session is the default one, never the session this process was started in
+        const out = await callTool(name, args || {}, req.headers['x-pi-session'] || 'default');
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
       } catch (e) {
         res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: String(e.message || e) }));

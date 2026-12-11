@@ -18,9 +18,12 @@ const results = [];
 const extraPages = new Map();
 const requested = [];
 
-async function call(name, args = {}) {
+// the suite is a session of its own, so its tabs and another agent's stay apart (2026-12-11)
+const GUARD_SESSION = 'guards-' + process.pid;
+
+async function call(name, args = {}, session = GUARD_SESSION) {
   const r = await fetch(`http://127.0.0.1:${DOOR}/call`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN, 'x-pi-session': session },
     body: JSON.stringify({ name, args }),
   });
   const json = await r.json();
@@ -689,6 +692,29 @@ check('a dialog raised before a fetch is answered, and the fetch is still caught
   !dj.isError && djBodies.length > 0 && !!djFirst.json && djFirst.json.ok === true && djAlerts.length > 0,
   JSON.stringify({ error: dj.isError, kept: djMeta.kept, caught: djMeta.caught, alert: djAlerts.length,
     tabId: djMeta.tabId, ms: djElapsed, reply: dj.isError ? dj.text.slice(0, 120) : undefined }));
+
+// ---- another session's tabs ----
+// a second session opens a tab of its own; this suite's default tab, its tab list and its
+// close-all must leave that tab alone, and the other session's own close-all removes it
+// (2026-12-11). Before sessions, a guard run's close-all closed the tab another agent was using
+const OTHER = 'guards-other-' + process.pid;
+const otherNav = await call('pi_navigate', { url: base + '?other-session=1' }, OTHER);
+const otherTab = otherNav.raw.tabId;
+await call('pi_navigate', { url: base + '?this-session=1' });
+await new Promise((res) => setTimeout(res, 300));
+const mineNow = await call('pi_eval', { code: 'location.search' });
+const listedMine = ((await call('pi_tabs')).raw.tabs || []).map((x) => x.id);
+const listedAll = (await call('pi_tabs', { all: true })).raw.tabs || [];
+await call('pi_close_all');
+const otherAfter = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).map((x) => x.id);
+check('another session\'s tab is not this session\'s default, not in its list, and survives its close-all',
+  typeof otherTab === 'number' && mineNow.raw.value === '?this-session=1' && !listedMine.includes(otherTab)
+    && listedAll.some((x) => x.id === otherTab && x.session === OTHER) && otherAfter.includes(otherTab),
+  JSON.stringify({ otherTab, mine: mineNow.raw.value, listedMine, otherAfter }));
+const otherClose = await call('pi_close_all', {}, OTHER);
+const otherLeft = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).length;
+check('the other session\'s own close-all removes its tab', !otherClose.isError && otherLeft === 0, otherClose.text.slice(0, 160));
+// ---- end another session's tabs ----
 
 // 11-12: the audit and the archive
 await call('pi_navigate', { url: base + '?audit=1' });

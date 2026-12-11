@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOOR = Number(process.env.PI_BRIDGE_HTTP_PORT || 8792);
 const WARMUPS = 2;
+// a session of its own, so a run never takes or closes another agent's tabs
+const BENCH_SESSION = 'bench-' + process.pid;
 const SAMPLES = 9;
 
 let TOKEN = process.env.PI_BRIDGE_TOKEN;
@@ -114,7 +116,7 @@ async function call(name, args = {}) {
   try {
     const reply = await fetch(`http://127.0.0.1:${DOOR}/call`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
+      headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN, 'x-pi-session': BENCH_SESSION },
       body: JSON.stringify({ name, args }),
     });
     json = await reply.json();
