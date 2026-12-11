@@ -2,9 +2,9 @@
 
 Plain record of what changed and why. Dates are the day the change landed.
 
-## Unreleased — 2026-12-11
+## 0.4.0 — 2026-12-11
 
-Commits after the `v0.3.0` tag; the version stays 0.3.0 until a release is cut.
+Twenty-six commits after the `v0.3.0` tag, this one included, which sets the version to 0.4.0 in the manifest and the package; everything that reports the version reads it from those two files.
 
 Install
 - The extension reads its token and port from a pairing file the server writes beside it, `extension/lib/pairing.json`, mode 0600 and ignored by git, so the token is no longer pasted into the popup, and a rotated token or a moved port is followed on the next connection attempt. Only the copy that owns the default port writes the file, or a copy given one by name, so a test run on a spare port cannot hand the owner's extension a test token. The build stamp and the extension watcher both ignore it.
@@ -42,6 +42,7 @@ Tools
 - `pi_reload` reloads the extension from its files, which only a person at chrome://extensions could do. It waits for a worker that started after the request and reports whether that worker runs the build on disk; it is refused without confirm, while another call is waiting, and, unless forced, while a watch, recording, interception rule or armed upload is active, or while the token sits only in session storage, which a reload clears. A worker that predates the tool says so, and one that does not come back is reported with the manual fix. The build stamp is rewritten before the reload is asked for: the first live run rewrote it afterwards, and a reload straight after an edit was put back reported the build that had just been removed.
 
 Documents
+- The README's benchmark table, its four-page row and the sentence repeating that figure come from a run on 2026-12-11 against version 0.4.0 build `a982a4b`, after debugger input began waiting once per document for a background tab's first paint: selector click 13.1 ms, label click 14.1 ms, typing 2.0 ms, four-page bulk read 135.2 ms; all three pass-or-fail rows passed.
 - The README's opening paragraph said 56 tools for a day after the 57th landed. The generator now writes that count with the table, and its check, which the parity suite runs, fails when either drifts.
 - The benchmark was re-run on build `269be2a`, after the bulk reader began walking each page for hidden text: four pages in 135.2 ms against 134.1 ms before, inside the earlier run's spread of 124.3 to 136.4 ms.
 - The README's benchmark figures come from a run against build `e216b42`, after screenshots moved to the debugger: the screenshot row's maximum fell from 1323.3 ms to 52.6 ms, the browser's capture limit no longer applying, and its median rose from 43.8 to 50.5 ms; the look row's median rose from 50.0 to 66.1 ms with no change to that tool, which this run does not explain.

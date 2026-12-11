@@ -325,17 +325,17 @@ Nine runs per row after two warm-ups, median reported, all samples kept:
 
 | Row | Median (ms) | Min | Max |
 |---|---:|---:|---:|
-| Read page text | 1.2 | 0.8 | 2.4 |
-| Evaluate one expression in the isolated world | 1.2 | 1.0 | 3.5 |
-| Click an ordinary link by selector | 14.3 | 12.6 | 14.8 |
-| Click a link by its visible label | 13.5 | 9.6 | 15.3 |
-| Type five characters into the focused field | 1.8 | 1.4 | 2.1 |
-| Screenshot the viewport (JPEG) | 49.9 | 47.2 | 51.8 |
-| Look: screenshot plus element mapping | 50.3 | 47.0 | 69.8 |
-| Bulk read four local pages | 135.2 | 133.8 | 138.1 |
-| Navigate and wait for load | 38.1 | 36.2 | 42.9 |
+| Read page text | 1.3 | 0.9 | 2.9 |
+| Evaluate one expression in the isolated world | 1.7 | 1.1 | 4.7 |
+| Click an ordinary link by selector | 13.1 | 11.3 | 15.4 |
+| Click a link by its visible label | 14.1 | 11.1 | 16.3 |
+| Type five characters into the focused field | 2.0 | 1.7 | 2.6 |
+| Screenshot the viewport (JPEG) | 49.5 | 48.2 | 55.8 |
+| Look: screenshot plus element mapping | 51.8 | 47.1 | 84.4 |
+| Bulk read four local pages | 135.2 | 134.1 | 137.4 |
+| Navigate and wait for load | 40.8 | 38.0 | 43.7 |
 
-Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `269be2a`, after the bulk reader began reading each page as the page-text tool does,
+Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `a982a4b` (version 0.4.0), after input began waiting once per document for a background tab's first paint,
 and a loopback page served by the bench itself; the numbers include the browser round trip. Screenshots are
 taken through the debugger since 2026-12-11, so the browser's two-captures-per-second limit no
 longer applies: the row's maximum fell from 1323.3 ms to 52.6 ms, and its median rose from 43.8 to
