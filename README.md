@@ -284,13 +284,13 @@ The list of tabs the bridge opened is mirrored to **durable** storage, not sessi
 | Click by selector | 5.4 ms |
 | Same URL already open | not measured |
 | New local URL | 35–125 ms (the page's own load) |
-| Four pages at once | 132.7 ms |
+| Four pages at once | 134.5 ms |
 | Pointer move or click | 16 ms — the renderer acknowledges on the next frame |
 | Sweep of three widths | 1.2 s |
 | Watch a page, load and settle | 481 ms |
 | Record two seconds, then stop | 2.0 s total, stop 3 ms |
 
-The four-page figure comes from the committed run below: 132.7 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-10. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-10. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
+The four-page figure comes from the committed run below: 134.5 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-10. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-10. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
 
 The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and about 5 ms on a large one. Watching and recording cost nothing measurable on the request path.
 
@@ -309,20 +309,21 @@ Nine runs per row after two warm-ups, median reported, all samples kept:
 
 | Row | Median (ms) | Min | Max |
 |---|---:|---:|---:|
-| Read page text | 1.3 | 0.8 | 2.7 |
-| Evaluate one expression in the isolated world | 1.2 | 1.0 | 4.4 |
-| Click an ordinary link by selector | 14.4 | 13.1 | 15.3 |
-| Click a link by its visible label | 14.3 | 12.3 | 15.1 |
-| Type five characters into the focused field | 1.7 | 1.2 | 2.2 |
-| Screenshot the viewport (JPEG) | 43.8 | 27.4 | 1323.3 |
-| Look: screenshot plus element mapping | 50.0 | 49.2 | 67.0 |
-| Bulk read four local pages | 132.7 | 130.2 | 137.2 |
-| Navigate and wait for load | 39.3 | 36.3 | 40.1 |
+| Read page text | 1.1 | 0.7 | 2.7 |
+| Evaluate one expression in the isolated world | 1.1 | 1.0 | 4.1 |
+| Click an ordinary link by selector | 14.5 | 12.8 | 16.0 |
+| Click a link by its visible label | 14.0 | 12.8 | 15.2 |
+| Type five characters into the focused field | 1.4 | 1.2 | 7.1 |
+| Screenshot the viewport (JPEG) | 50.5 | 34.5 | 52.6 |
+| Look: screenshot plus element mapping | 66.1 | 49.0 | 85.6 |
+| Bulk read four local pages | 134.5 | 132.1 | 135.3 |
+| Navigate and wait for load | 37.3 | 35.6 | 42.2 |
 
-Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `68131ce`, after every click had gained its page check
-and a loopback page served by the bench itself; the numbers include the browser round trip. The
-screenshot maximum is the two-captures-per-second limit, not variance: a burst pays the retry
-ladder on every third call.
+Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `e216b42`, after screenshots moved to the debugger
+and a loopback page served by the bench itself; the numbers include the browser round trip. Screenshots are
+taken through the debugger since 2026-12-11, so the browser's two-captures-per-second limit no
+longer applies: the row's maximum fell from 1323.3 ms to 52.6 ms, and its median rose from 43.8 to
+50.5 ms.
 
 Three rows are pass or fail rather than milliseconds: a covered click is refused and names the
 cover; closing a tab outside the record is refused; and the bridge's own window is not focused
