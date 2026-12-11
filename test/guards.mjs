@@ -343,6 +343,26 @@ await call('pi_act', { role: 'textbox', name: 'Frame field', action: 'click', co
 r = await call('pi_press', { key: 'Enter' });
 check('Enter in a field inside a frame\'s form: refused', r.isError && r.raw.refused === 'submit', r.text);
 
+// ---- a line break inserted by the type tool ----
+// the press tool refuses a line break typed into a single-line field in a form, because a typed
+// Enter submits it; the type tool inserts text the way an input method commits it, with no key
+// event, and whether a line feed inserted that way submits was not known (low finding,
+// 2026-12-10). Asked of the page, not of the reply: the text must be in the field, so a click
+// that missed cannot pass this, and the page must still be the one it was
+await openInner(10);
+// the field must hold the caret before the insertion: a click that missed leaves it on the page
+// body, where the insertion proves nothing, so a missed click is made once more
+const holdsCaret = async () => (await call('pi_eval', { code: "document.activeElement ? document.activeElement.id : ''" })).raw.value === 'q';
+await call('pi_click', { selector: '#q' });
+if (!(await holdsCaret())) await call('pi_click', { selector: '#q' });
+r = await call('pi_type', { into: 'focused', text: 'x\n' });
+await new Promise((res) => setTimeout(res, 800));
+const lfAt = String((await call('pi_eval', { code: "location.pathname + location.search + '|' + (document.getElementById('q') ? document.getElementById('q').value : '-')" })).raw.value || '');
+const lfLanded = !!r.raw.focused && r.raw.focused.tag === 'input';
+check('a line break inserted into a single-line field in a form does not submit it',
+  r.raw.refused === 'submit' || (lfLanded && lfAt === '/inner.html?n=10|x'), JSON.stringify({ reply: r.text.slice(0, 140), now: lfAt }));
+// ---- end a line break inserted by the type tool ----
+
 // ---- the style tool ----
 // the value check stood alone: a selector, a property name or the media width could close the
 // rule and open another, and image-set() or an escaped url() fetched past the pattern (low
