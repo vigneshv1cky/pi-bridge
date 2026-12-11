@@ -519,6 +519,14 @@ r = await call('pi_har', {});
 check('har: entries with urls', r.raw && r.raw.entries > 0 && r.raw.har.log.entries.every((e) => e.request.url), 'entries=' + (r.raw && r.raw.entries));
 await call('pi_unwatch');
 
+// the same tab the HAR check watched and released: a second watch must record its traffic. It
+// recorded nothing before 2026-12-10, because stopping the first watch detached the debugger and
+// left the extension believing the tab still attached
+const rewatch = await call('pi_watch', { url: base + '?rewatch=1', settle: 600 });
+check('a tab watched a second time records its traffic', !rewatch.isError && rewatch.raw.requests > 0, rewatch.text.slice(0, 120));
+await call('pi_unwatch');
+
+
 // eval runs in an isolated world by default, and the main world needs a yes
 r = await call('pi_eval', { code: 'document.title' });
 check('eval: isolated world reads the DOM', r.raw.ok === true && typeof r.raw.value === 'string', r.text);

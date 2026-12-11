@@ -933,7 +933,9 @@ async function handle(cmd) {
       recording = null;
       lostRecording = null;
       await cdp({ tabId }, 'Page.stopScreencast').catch(() => undefined);
-      if (await release(tabId, 'record')) await chrome.debugger.detach({ tabId }).catch(() => undefined);
+      // Chrome reports no detach the extension makes itself, so the record of the attachment is
+      // dropped here; kept, the next call on the tab skipped the attach and failed against nothing
+      if (await release(tabId, 'record')) { await chrome.debugger.detach({ tabId }).catch(() => undefined); attachedTabs.delete(tabId); }
       return { ok: true, tabId, session, frames, durationMs: Date.now() - startedAt };
     }
     case 'pointer': {
@@ -1049,8 +1051,10 @@ async function handle(cmd) {
       const { tabId } = watched;
       watched = null;
       await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined);
-      // the attachment is shared: only the last owner takes it away
-      if (await release(tabId, 'watch')) await chrome.debugger.detach({ tabId }).catch(() => undefined);
+      // the attachment is shared: only the last owner takes it away. Chrome reports no detach the
+      // extension makes itself, so the record goes with it: kept, a second watch on the tab skipped
+      // the attach, its setup failed silently, and it recorded nothing (2026-12-10)
+      if (await release(tabId, 'watch')) { await chrome.debugger.detach({ tabId }).catch(() => undefined); attachedTabs.delete(tabId); }
       return { tabId, watching: false };
     }
     case 'network': {

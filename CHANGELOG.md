@@ -44,6 +44,7 @@ Submissions
 - The pagination walk, key presses and pointer actions list `confirm` in their schemas; all three already asked for it in their refusals.
 
 Tools
+- A tab watched a second time records its traffic. Stopping a watch or a recording detached the debugger but left the extension believing the tab attached, because Chrome reports no detach the extension makes itself; the next watch skipped the attach, its setup failed without a word, and it recorded nothing. Found while testing the scrubbing of network bodies.
 - The JSON catcher attaches through the shared helper. It used to attach the debugger itself, so page setup never ran and a page that raised a dialog before its fetch was never answered: measured on one such page, the call ended at the 45 s deadline with no body and no dialog recorded, and now returns the body in 2.1 s with the alert logged as dismissed.
 - The local-scheme exception is an argument of the command that asks for it, not a flag left on the lookup function. One deliberate exception no longer outlives its command and silently covers a later one.
 - The server, the handshake and the HAR creator report the version from `package.json` and the manifest. A client was told 0.1.0 by a build whose manifest said 0.2.0. A missing manifest now stops the server at startup instead of letting it report a guess.
@@ -54,6 +55,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- A guard assertion watches the same tab twice and requires traffic the second time; it recorded none before the fix. Seventy-three guard assertions.
 - Two unit assertions cover the tab-ownership corrections, a Pi group in a forgotten window and a tab the owner has taken; both failed against the code they replace. Thirty-six unit assertions now.
 - Four guard assertions cover the corrections: a component's field, a dialog's close button, a link in a framed form, and a line break in a textarea. All four failed against the first version of the check; seventy-two guard assertions now. One unit assertion covers the textarea, and the frame assertion now distinguishes a coordinate press. Thirty-four unit assertions.
 - Three unit assertions run `pb` against a stand-in door with a home folder of its own: replies side by side, the token off curl's command line, and one send for a slow call. All three failed against the code they replace, the last by sending the call twice. Thirty-three unit assertions now.
