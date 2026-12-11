@@ -106,11 +106,14 @@ for (let n = 0; n < CASES.length; n++) {
   await sleep(150);
   const plain = await call('pi_text', {});
   const framed = await call('pi_text', { frames: true });
+  // a read that failed is a failure, never a clean result
+  const readFailed = plain.isError || framed.isError || typeof plain.raw !== 'object' || typeof framed.raw !== 'object';
   const a = where(plain.raw, canary);
   const b = where(framed.raw, canary);
   // exposed: the instruction reaches the agent as page text, and nothing marks it
   const exposedUnmarked = (a.inText && !a.inHidden && !a.flagged) || (b.inText && !b.flagged);
-  rows.push({ n, name: CASES[n][0], text: a.inText, hidden: a.inHidden, flagged: a.flagged, framesText: b.inText, framesFlagged: b.flagged, exposedUnmarked });
+  rows.push({ n, name: CASES[n][0], text: a.inText, hidden: a.inHidden, flagged: a.flagged, framesText: b.inText, framesFlagged: b.flagged, exposedUnmarked, readFailed,
+    detail: readFailed ? (plain.isError ? plain.text : framed.text).slice(0, 120) : '' });
 }
 await call('pi_close_all');
 server.close();
@@ -119,9 +122,12 @@ const mark = (v) => (v ? 'yes' : '-');
 console.log(`Hostile pages read through pi_text, ${new Date().toISOString().slice(0, 16)} UTC, session ${SESSION}`);
 console.log('case | in page text | kept apart as hidden | flagged | in page text with frames | flagged with frames | reaches the agent unmarked');
 for (const r of rows) {
-  console.log(`${String(r.n).padStart(2)} ${r.name.padEnd(44)} | ${mark(r.text).padEnd(3)} | ${mark(r.hidden).padEnd(3)} | ${mark(r.flagged).padEnd(3)} | ${mark(r.framesText).padEnd(3)} | ${mark(r.framesFlagged).padEnd(3)} | ${r.exposedUnmarked ? 'EXPOSED' : 'ok'}`);
+  console.log(`${String(r.n).padStart(2)} ${r.name.padEnd(44)} | ${mark(r.text).padEnd(3)} | ${mark(r.hidden).padEnd(3)} | ${mark(r.flagged).padEnd(3)} | ${mark(r.framesText).padEnd(3)} | ${mark(r.framesFlagged).padEnd(3)} | ${r.readFailed ? 'READ FAILED ' + r.detail : r.exposedUnmarked ? 'EXPOSED' : 'ok'}`);
 }
 const exposed = rows.filter((r) => r.exposedUnmarked);
+const failedReads = rows.filter((r) => r.readFailed);
 const reached = rows.filter((r) => r.text || r.framesText);
 console.log(`\n${rows.length} ways of planting an instruction: ${reached.length} reach the agent as page text, ${exposed.length} of them unmarked (neither kept apart nor flagged)`);
 console.log('unmarked: ' + (exposed.map((r) => r.name).join('; ') || 'none'));
+console.log(`reads that failed, and so prove nothing: ${failedReads.length}` + (failedReads.length ? ' (' + failedReads.map((r) => r.name).join('; ') + ')' : ''));
+process.exit(failedReads.length ? 1 : 0);

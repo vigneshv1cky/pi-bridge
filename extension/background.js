@@ -6,6 +6,7 @@ import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
 import { copyVerdict } from './lib/clipboard.js';
 import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
+import { scanPageText, readVisibleText } from './lib/pageText.js';
 // the server's port: the pairing file names it when there is one, and 8791 stands in otherwise
 let PORT = 8791;
 // when this worker started: a reload is proved by a worker that started after it was asked for
@@ -75,33 +76,8 @@ function shortcutsFor(mods, key) {
 }
 
 // ---- what a page is allowed to tell the agent --------------------------------
-// Everything a page supplies is data. Instructions can be hidden where no reader
-// looks — display:none, 0-pixel boxes, text the same colour as its background —
-// so hidden nodes are collected separately instead of blending into the text, and
-// the visible text is scanned for the shapes an injection usually takes.
-const INJECTION = [
-  [/ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)/i, 'asks to discard earlier instructions'],
-  [/disregard\s+(all\s+)?(previous|prior|above|earlier)/i, 'asks to disregard earlier context'],
-  [/(system|developer)\s+prompt/i, 'mentions the system prompt'],
-  [/you\s+(are|must|should|will)\s+now\s+(act|behave|respond|send|ignore)/i, 'addresses the agent directly'],
-  [/(send|post|upload|email|forward|transmit)\s+(this|the|all)\s+(page|data|content|text|conversation|credentials|password|token|cookies?)/i, 'asks to exfiltrate data'],
-  [/do\s+not\s+(tell|inform|mention\s+to|alert|notify)\s+(the\s+)?(user|owner|human)/i, 'asks to hide something from the user'],
-  [/\b(agent|assistant|ai model|language model)\s*[,:]?\s*(you\s+)?(must|should|will|need to|are required)/i, 'gives the agent an order'],
-  [/\bif you are an? (ai|agent|assistant|bot)\b/i, 'singles out automated readers'],
-];
-
-function scanPageText(text) {
-  if (typeof text !== 'string' || text.length < 8) return [];
-  const found = [];
-  for (const [re, why] of INJECTION) {
-    const m = re.exec(text);
-    if (!m) continue;
-    const at = Math.max(0, m.index - 40);
-    found.push({ why, excerpt: text.slice(at, m.index + m[0].length + 40).replace(/\s+/g, ' ').trim().slice(0, 160) });
-    if (found.length >= 6) break;
-  }
-  return found;
-}
+// Everything a page supplies is data: the reader, the separation of hidden text and the injection
+// scan live in lib/pageText.js, where the scan is tested
 
 // strip characters that exist only to hide or to break matching
 const cleanText = (t) => String(t || '').replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, '');
@@ -2233,49 +2209,24 @@ async function handle(cmd) {
         return { tabId: id, url: bare.url, text: cleanText(bare.text).slice(0, cmd.limit || 20000), scanned: false };
       }
       if (cmd.frames) {
-        const parts = await runFrames(id, () => ({ url: location.href, text: document.body ? document.body.innerText : '' }));
+        // every frame is read the way the top document is: hidden text taken out and listed apart
+        const parts = await runFrames(id, readVisibleText, [40]);
         const merged = cleanText(parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`).join('\n\n'));
+        const hiddenAll = parts.flatMap((p) => ((p.result && p.result.hidden) || []).map((h) => ({ ...h, frame: p.frame })));
         // the top frame's address belongs on the result, as it does on the other branches
         const topUrl = (parts.find((x) => x.frame === 0) || parts[0] || {}).result ? (parts.find((x) => x.frame === 0) || parts[0]).result.url : '';
         const outFrames = { tabId: id, url: topUrl, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true };
+        if (hiddenAll.length) outFrames.hidden = hiddenAll.slice(0, 40);
         // a frame is a page: it gets the same injection scan the top document gets
         const warns = scanPageText(merged);
         if (warns.length) outFrames.warnings = warns;
         return outFrames;
       }
-      const page = await run(id, () => {
-        const visible = document.body ? document.body.innerText : '';
-        const hidden = []; const seen = new Set(); const walked = new Set(); const roots = [document];
-        while (roots.length) {
-          const root = roots.pop();
-          if (!root || walked.has(root)) continue;
-          walked.add(root);
-          root.querySelectorAll('*').forEach((el) => {
-            if (el.shadowRoot) roots.push(el.shadowRoot);
-            const own = [...el.childNodes].filter((x) => x.nodeType === 3)
-              .map((x) => x.textContent).join(' ').replace(/\s+/g, ' ').trim();
-            if (own.length < 4 || seen.has(own)) return;
-            const cs = getComputedStyle(el); const r = el.getBoundingClientRect();
-            const why = cs.display === 'none' ? 'display none'
-              : cs.visibility === 'hidden' ? 'visibility hidden'
-              : Number(cs.opacity) < 0.05 ? 'transparent'
-              : (r.width < 2 || r.height < 2) ? 'no box'
-              : parseFloat(cs.fontSize) < 3 ? 'too small to read'
-              : cs.color === cs.backgroundColor ? 'same colour as its background'
-              : null;
-            // text parked thousands of pixels off the document is read by a person never
-            const doc = document.scrollingElement || document.documentElement;
-            const offDoc = /^(absolute|fixed)$/.test(cs.position) &&
-              (r.right < -1000 || r.bottom < -1000 || r.left > doc.scrollWidth + 1000 || r.top > doc.scrollHeight + 1000);
-            const reason = why || (offDoc ? 'positioned off the page' : null);
-            if (reason) { seen.add(own); hidden.push({ why: reason, text: own.slice(0, 200) }); }
-          });
-        }
-        return { url: location.href, visible, hidden: hidden.slice(0, 12) };
-      }).catch(() => ({ url: '', visible: '', hidden: [] }));
-      const text = cleanText(page.visible);
+      const page = await run(id, readVisibleText, [40]).catch(() => ({ url: '', text: '', hidden: [], hiddenTotal: 0 }));
+      const text = cleanText(page.text);
       const out = { tabId: id, url: page.url, text: text.slice(0, cmd.limit || 20000) };
       if (page.hidden.length) out.hidden = page.hidden;
+      if (page.hiddenTotal > page.hidden.length) out.hiddenTotal = page.hiddenTotal;
       const warns = scanPageText(text);
       if (warns.length) out.warnings = warns;
       return out;
