@@ -300,13 +300,13 @@ The list of tabs the bridge opened is mirrored to **durable** storage, not sessi
 | Click by selector | 5.4 ms |
 | Same URL already open | not measured |
 | New local URL | 35–125 ms (the page's own load) |
-| Four pages at once | 134.1 ms |
+| Four pages at once | 135.2 ms |
 | Pointer move or click | 16 ms — the renderer acknowledges on the next frame |
 | Sweep of three widths | 1.2 s |
 | Watch a page, load and settle | 481 ms |
 | Record two seconds, then stop | 2.0 s total, stop 3 ms |
 
-The four-page figure comes from the committed run below: 134.1 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-10. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-10. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
+The four-page figure comes from the committed run below: 135.2 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-11. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-11. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
 
 The hidden-node walk and injection scan cost 0.5 ms on an ordinary page and about 5 ms on a large one; the stricter walk of 2026-12-11 moved the bench's page-text read from 1.1 to 1.2 ms, and a large page has not been re-measured. Watching and recording cost nothing measurable on the request path.
 
@@ -325,17 +325,17 @@ Nine runs per row after two warm-ups, median reported, all samples kept:
 
 | Row | Median (ms) | Min | Max |
 |---|---:|---:|---:|
-| Read page text | 1.2 | 0.8 | 2.3 |
-| Evaluate one expression in the isolated world | 1.0 | 0.9 | 1.2 |
-| Click an ordinary link by selector | 14.3 | 13.8 | 16.0 |
-| Click a link by its visible label | 14.0 | 12.9 | 14.7 |
-| Type five characters into the focused field | 1.7 | 1.4 | 2.1 |
-| Screenshot the viewport (JPEG) | 49.5 | 28.4 | 52.0 |
-| Look: screenshot plus element mapping | 49.5 | 48.1 | 52.5 |
-| Bulk read four local pages | 134.1 | 124.3 | 136.4 |
-| Navigate and wait for load | 37.4 | 35.7 | 42.3 |
+| Read page text | 1.2 | 0.8 | 2.4 |
+| Evaluate one expression in the isolated world | 1.2 | 1.0 | 3.5 |
+| Click an ordinary link by selector | 14.3 | 12.6 | 14.8 |
+| Click a link by its visible label | 13.5 | 9.6 | 15.3 |
+| Type five characters into the focused field | 1.8 | 1.4 | 2.1 |
+| Screenshot the viewport (JPEG) | 49.9 | 47.2 | 51.8 |
+| Look: screenshot plus element mapping | 50.3 | 47.0 | 69.8 |
+| Bulk read four local pages | 135.2 | 133.8 | 138.1 |
+| Navigate and wait for load | 38.1 | 36.2 | 42.9 |
 
-Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `8ed8ac8`, after the page-text reader began taking hidden text out
+Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `269be2a`, after the bulk reader began reading each page as the page-text tool does,
 and a loopback page served by the bench itself; the numbers include the browser round trip. Screenshots are
 taken through the debugger since 2026-12-11, so the browser's two-captures-per-second limit no
 longer applies: the row's maximum fell from 1323.3 ms to 52.6 ms, and its median rose from 43.8 to

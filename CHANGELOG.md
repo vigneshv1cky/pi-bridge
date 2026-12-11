@@ -38,6 +38,7 @@ Tools
 - `pi_reload` reloads the extension from its files, which only a person at chrome://extensions could do. It waits for a worker that started after the request and reports whether that worker runs the build on disk; it is refused without confirm, while another call is waiting, and, unless forced, while a watch, recording, interception rule or armed upload is active, or while the token sits only in session storage, which a reload clears. A worker that predates the tool says so, and one that does not come back is reported with the manual fix. The build stamp is rewritten before the reload is asked for: the first live run rewrote it afterwards, and a reload straight after an edit was put back reported the build that had just been removed.
 
 Documents
+- The benchmark was re-run on build `269be2a`, after the bulk reader began walking each page for hidden text: four pages in 135.2 ms against 134.1 ms before, inside the earlier run's spread of 124.3 to 136.4 ms.
 - The README's benchmark figures come from a run against build `e216b42`, after screenshots moved to the debugger: the screenshot row's maximum fell from 1323.3 ms to 52.6 ms, the browser's capture limit no longer applying, and its median rose from 43.8 to 50.5 ms; the look row's median rose from 50.0 to 66.1 ms with no change to that tool, which this run does not explain.
 
 Tests
