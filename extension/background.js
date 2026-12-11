@@ -667,10 +667,55 @@ async function release(tabId, who) {
 // so the attachment is kept for the life of the tab rather than cycled per action
 const attachedTabs = new Set();
 
+// A background tab created with active: false never paints until the debugger switches on
+// focus emulation, and Chromium drops mousePressed and keyDown until first-paint commits
+// (~10-25 ms later, or its 500 ms PaintHolding timeout on a page with no painted pixels),
+// while reporting the dispatch as a success (2026-12-11). Once a document has painted while
+// attached, later inputs on it skip the check; any navigation clears the mark.
+const paintedTabs = new Set();
+const navGen = new Map();
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'loading') {
+    paintedTabs.delete(tabId);
+    navGen.set(tabId, (navGen.get(tabId) || 0) + 1);
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  paintedTabs.delete(tabId);
+  navGen.delete(tabId);
+});
+
+async function waitFirstPaint(tabId) {
+  if (paintedTabs.has(tabId)) return;
+  const gen = navGen.get(tabId) || 0;
+  const ok = await Promise.race([
+    run(tabId, () => new Promise((resolve) => {
+      if (performance.getEntriesByType('paint').length) return resolve('had');
+      let done = false;
+      let obs = null;
+      const finish = (why) => {
+        if (done) return;
+        done = true;
+        try { if (obs) obs.disconnect(); } catch {}
+        clearTimeout(timer);
+        resolve(why);
+      };
+      try {
+        obs = new PerformanceObserver(() => finish('paint'));
+        obs.observe({ type: 'paint', buffered: true });
+      } catch { /* unsupported */ }
+      const timer = setTimeout(() => finish('timeout'), 550);
+    })),
+    new Promise((resolve) => setTimeout(() => resolve(null), 800)),
+  ]).catch(() => null);
+  if (ok && (navGen.get(tabId) || 0) === gen) paintedTabs.add(tabId);
+}
+
 // A claim this extension cannot honour is dropped before the failing call returns: a tab
 // recorded as attached but unusable makes every later call skip the attach and fail alike
 function dropClaim(tabId) {
   attachedTabs.delete(tabId);
+  paintedTabs.delete(tabId);
   owners.delete(tabId);
 }
 
@@ -721,8 +766,8 @@ async function withDebugger(tabId, fn, opts = {}) {
     catch (e) { if (!/already attached/i.test(String(e && e.message))) throw e; }
     attachedTabs.add(tabId);
     await setUpAttachment(target);
-    await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
   }
+  if (opts.painted) await waitFirstPaint(tabId);
   try {
     return await fn(target);
   } catch (e) {
@@ -747,11 +792,13 @@ async function withDebugger(tabId, fn, opts = {}) {
     // same id — so it is dropped and the work is tried once more on a fresh attachment
     await chrome.debugger.detach(target).catch(() => undefined);
     attachedTabs.delete(tabId);
+    paintedTabs.delete(tabId);
     try { await chrome.debugger.attach(target, '1.3'); } catch { throw e; }
     attachedTabs.add(tabId);
     // the retry must restore everything the first attach set up, or dialogs stop being
     // answered and input into an unfocused window is discarded while reporting success
     await setUpAttachment(target);
+    if (opts.painted) await waitFirstPaint(tabId);
     return await fn(target);
   }
 }
@@ -815,7 +862,7 @@ async function trustedClick(tabId, rect) {
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
     lastClickAt.set(tabId, Date.now());
     return { clicked: { x, y } };
-  }, { retry: false });
+  }, { retry: false, painted: true });
 }
 
 // The time of the last trusted click on each tab. A key sent straight after a click could arrive
@@ -927,7 +974,7 @@ async function trustedKeys(tabId, text, submit) {
       await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
     }
     return { trusted: true, typed: !!text, submitted: !!submit };
-  }, { retry: false });
+  }, { retry: false, painted: true });
 }
 
 // commands that read the page a tab holds, and commands that act on it
@@ -1108,7 +1155,7 @@ async function handle(cmd) {
         await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1, buttons: 0 });
         lastClickAt.set(id, Date.now());
         return { clicked: start };
-      }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      }, { retry: false, painted: true }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, action, ...sent };
     }
@@ -1396,7 +1443,7 @@ async function handle(cmd) {
         }).catch(() => false);
         if (!boxed) return { tabId: id, ok: false, app, why: 'the name box could not be focused' };
         // one insertion replaces the selection; typing key by key would race with the selection
-        await withDebugger(id, (target) => cdp(target, 'Input.insertText', { text: range })).catch(() => undefined);
+        await withDebugger(id, (target) => cdp(target, 'Input.insertText', { text: range }), { painted: true }).catch(() => undefined);
         const typed = String((await readBox()) || '').trim();
         if (typed !== range) {
           return { tabId: id, ok: false, app, refused: 'range',
@@ -1416,7 +1463,7 @@ async function handle(cmd) {
         await withDebugger(id, async (target) => {
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 4, windowsVirtualKeyCode: 65 });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 4, windowsVirtualKeyCode: 65 });
-        }).catch(() => undefined);
+        }, { painted: true }).catch(() => undefined);
         await new Promise((r) => setTimeout(r, 250));
       }
 
@@ -1453,7 +1500,7 @@ async function handle(cmd) {
       await withDebugger(id, async (target) => {
         await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-      }).catch(() => undefined);
+      }, { painted: true }).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 150));
 
       let copy = null;
@@ -2319,7 +2366,7 @@ async function handle(cmd) {
             return { tag: el ? el.tagName.toLowerCase() : null, length: v ? String(v).length : 0 };
           }).catch(() => null);
           return { ok: true, trusted: true, inserted: String(cmd.text || '').length, focused: seen };
-        }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
+        }, { retry: false, painted: true }).catch((e) => ({ ok: false, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
         return { tabId: id, ...out };
       }
@@ -2463,7 +2510,7 @@ async function handle(cmd) {
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...named });
           if (charText) await sendChars(target, charText, { ...base, ...named });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base, ...named });
-        }, { retry: false }).then(() => null).catch((e) => String(e.message || e));
+        }, { retry: false, painted: true }).then(() => null).catch((e) => String(e.message || e));
         lastUsed.set(id, Date.now());
         if (sent) return { tabId: id, ok: false, trusted: false, key: key || cmd.text, why: sent };
         return typing ? { tabId: id, trusted: true, typed: cmd.text, modifiers: mods }

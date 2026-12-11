@@ -323,17 +323,9 @@ const closeNode = ((await call('pi_style', { selector: '#close' })).raw.nodes ||
 const xb = closeNode && closeNode.box;
 r = await call('pi_pointer', { action: 'click', x: xb ? xb.x + xb.w / 2 : 0, y: xb ? xb.y + xb.h / 2 : 0 });
 await new Promise((res) => setTimeout(res, 150));
-let dialogOpen = (await call('pi_eval', { code: "document.getElementById('dlg').open" })).raw.value;
-// a click lost on its way to the page, the suite's known flake (two of four runs on 2026-12-11), is
-// sent once more; what this check is about is the gate's answer, and it must allow both presses
-let dialogAgain = null;
-if (dialogOpen !== false && !r.isError) {
-  dialogAgain = await call('pi_pointer', { action: 'click', x: xb ? xb.x + xb.w / 2 : 0, y: xb ? xb.y + xb.h / 2 : 0 });
-  await new Promise((res) => setTimeout(res, 150));
-  dialogOpen = (await call('pi_eval', { code: "document.getElementById('dlg').open" })).raw.value;
-}
-check('a dialog\'s icon-only close button still clicks', !r.isError && !(dialogAgain && dialogAgain.isError) && dialogOpen === false,
-  JSON.stringify({ click: r.text.slice(0, 80), again: dialogAgain ? dialogAgain.text.slice(0, 80) : null, open: dialogOpen }));
+const dialogOpen = (await call('pi_eval', { code: "document.getElementById('dlg').open" })).raw.value;
+check('a dialog\'s icon-only close button still clicks', !r.isError && dialogOpen === false,
+  JSON.stringify({ click: r.text.slice(0, 80), open: dialogOpen }));
 
 await call('pi_navigate', { url: base + '?frame3=1' });
 await new Promise((res) => setTimeout(res, 400));
@@ -363,11 +355,7 @@ check('Enter in a field inside a frame\'s form: refused', r.isError && r.raw.ref
 // 2026-12-10). Asked of the page, not of the reply: the text must be in the field, so a click
 // that missed cannot pass this, and the page must still be the one it was
 await openInner(10);
-// the field must hold the caret before the insertion: a click that missed leaves it on the page
-// body, where the insertion proves nothing, so a missed click is made once more
-const holdsCaret = async () => (await call('pi_eval', { code: "document.activeElement ? document.activeElement.id : ''" })).raw.value === 'q';
 await call('pi_click', { selector: '#q' });
-if (!(await holdsCaret())) await call('pi_click', { selector: '#q' });
 r = await call('pi_type', { into: 'focused', text: 'x\n' });
 await new Promise((res) => setTimeout(res, 800));
 const lfAt = String((await call('pi_eval', { code: "location.pathname + location.search + '|' + (document.getElementById('q') ? document.getElementById('q').value : '-')" })).raw.value || '');
@@ -465,18 +453,9 @@ await openComponents(3);
 const zp = await centre('#zp');
 r = await call('pi_pointer', { action: 'click', ...zp });
 await new Promise((res) => setTimeout(res, 200));
-let moved = await call('pi_eval', { code: "document.getElementById('zp').getAttribute('data-moved')" });
-// a click lost on its way to the page, the suite's known flake (2026-12-11: two of three runs on
-// this check, while the same sequence landed every time alone), is sent once more; what this
-// check is about is the gate's answer, and the gate must allow both presses
-let again = null;
-if (moved.raw.value !== 'yes' && !r.isError) {
-  again = await call('pi_pointer', { action: 'click', ...zp });
-  await new Promise((res) => setTimeout(res, 200));
-  moved = await call('pi_eval', { code: "document.getElementById('zp').getAttribute('data-moved')" });
-}
-check('a component\'s plain button in a form is still pressed', !r.isError && !(again && again.isError) && moved.raw.value === 'yes',
-  JSON.stringify({ press: r.text.slice(0, 100), again: again ? again.text.slice(0, 100) : null, moved: moved.raw.value }));
+const moved = await call('pi_eval', { code: "document.getElementById('zp').getAttribute('data-moved')" });
+check('a component\'s plain button in a form is still pressed', !r.isError && moved.raw.value === 'yes',
+  JSON.stringify({ press: r.text.slice(0, 100), moved: moved.raw.value }));
 // ---- end a component's own submit button ----
 
 // ---- a press aimed at a frame ----
@@ -912,6 +891,41 @@ const suiteSees = saidThere(await call('pi_dialogs', {}));
 check('a session lists the dialogs its own tabs raised, never another session\'s', otherSees && !suiteSees, JSON.stringify({ otherSees, suiteSees }));
 await call('pi_close_all', {}, OTHER);
 // ---- end a session's dialogs are its own ----
+
+// ---- input waits for a background tab's first paint ----
+// a background tab never paints until the debugger switches on focus emulation, and Chromium drops
+// mousePressed and keyDown until first-paint commits (~14 ms later), while returning success;
+// measured on 2026-12-11, immediate selector clicks landed 15/25, pointer clicks 8/20 and key
+// presses 2/20, which was also the cause of the suite's lost coordinate clicks
+extraPages.set('/paint-input.html', `<!doctype html><html><body style="margin:20px">
+<button id="pb" type="button" onclick="document.body.dataset.clicked='yes'" style="padding:12px">Press</button>
+<input id="pi" autofocus style="width:120px">
+<script>window.addEventListener('keydown', (e) => { document.body.dataset.key = e.key; }, true);</script>
+</body></html>`);
+// one active tab first so every test tab opens in the background, even when this block runs alone
+await call('pi_navigate', { url: base + '?paint-seed=1', wait: 'complete' });
+let paintClicks = 0, paintPointers = 0, paintKeys = 0;
+for (let i = 0; i < 5; i++) {
+  const t1 = (await call('pi_navigate', { url: base + 'paint-input.html?c=' + i, wait: 'complete' })).raw.tabId;
+  await call('pi_click', { selector: '#pb', tabId: t1 });
+  await new Promise((res) => setTimeout(res, 40));
+  if ((await call('pi_eval', { code: "document.body.dataset.clicked || ''", tabId: t1 })).raw.value === 'yes') paintClicks++;
+
+  const t2 = (await call('pi_navigate', { url: base + 'paint-input.html?p=' + i, wait: 'complete' })).raw.tabId;
+  const b2 = (((await call('pi_style', { selector: '#pb', tabId: t2 })).raw.nodes || [])[0] || {}).box;
+  await call('pi_pointer', { action: 'click', x: b2 ? b2.x + b2.w / 2 : 0, y: b2 ? b2.y + b2.h / 2 : 0, tabId: t2 });
+  await new Promise((res) => setTimeout(res, 40));
+  if ((await call('pi_eval', { code: "document.body.dataset.clicked || ''", tabId: t2 })).raw.value === 'yes') paintPointers++;
+
+  const t3 = (await call('pi_navigate', { url: base + 'paint-input.html?k=' + i, wait: 'complete' })).raw.tabId;
+  await call('pi_press', { key: 'a', tabId: t3 });
+  await new Promise((res) => setTimeout(res, 40));
+  if ((await call('pi_eval', { code: "document.body.dataset.key || ''", tabId: t3 })).raw.value === 'a') paintKeys++;
+}
+check('an immediate click on a fresh background tab lands every time', paintClicks === 5, `${paintClicks}/5`);
+check('an immediate pointer click on a fresh background tab lands every time', paintPointers === 5, `${paintPointers}/5`);
+check('an immediate key press on a fresh background tab lands every time', paintKeys === 5, `${paintKeys}/5`);
+// ---- end input waits for a background tab's first paint ----
 
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
