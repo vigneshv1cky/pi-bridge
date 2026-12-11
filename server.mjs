@@ -729,7 +729,7 @@ async function callToolInner(name, args = {}) {
       if (whyStart) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* nothing to remove */ } }
       return { content: [{ type: 'text', text: (whyStart && whyStart.why) || r.error || 'could not start a recording' }], isError: true };
     }
-    recording = { session, dir, frames: [], started: Date.now(), tabId: r.result.tabId };
+    recording = { session, dir, frames: [], started: Date.now(), tabId: r.result.tabId, piSession: args.piSession };
     return { content: [{ type: 'text', text: JSON.stringify({ started: true, session, dir, tabId: r.result.tabId,
       note: 'frames are written here as the page paints; pi_record_stop assembles the video' }) }] };
   }
@@ -737,14 +737,18 @@ async function callToolInner(name, args = {}) {
     if (!recording) {
       // the server's view can be the stale one, so the extension is still asked: it may
       // be holding a recording that ended early and deserves an honest report
-      const probe = await send({ type: 'recordStop' }).catch(() => null);
+      const probe = await send({ type: 'recordStop', piSession: args.piSession }).catch(() => null);
       const lost = probe && probe.result && probe.result.lost;
       return { content: [{ type: 'text', text: JSON.stringify(lost
         ? { lost: true, session: probe.result.session, framesWritten: probe.result.frames || 0,
             why: probe.result.why || 'the recording ended early' }
         : { error: 'not recording' }) }], isError: true };
     }
-    const r = await send({ type: 'recordStop' });
+    // the one recording belongs to the session that started it: another session's stop would end its work
+    if (recording.piSession && recording.piSession !== args.piSession) {
+      return { content: [{ type: 'text', text: JSON.stringify({ refused: 'record', why: 'the recording belongs to another session' }) }], isError: true };
+    }
+    const r = await send({ type: 'recordStop', piSession: args.piSession });
     const rec = recording; recording = null;
     // the envelope is always ok when the extension answered at all; the outcome is inside
     if (!r.ok || (r.result && r.result.lost === true) || (r.result && r.result.ok === false)) {

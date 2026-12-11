@@ -711,6 +711,27 @@ check('another session\'s tab is not this session\'s default, not in its list, a
   typeof otherTab === 'number' && mineNow.raw.value === '?this-session=1' && !listedMine.includes(otherTab)
     && listedAll.some((x) => x.id === otherTab && x.session === OTHER) && otherAfter.includes(otherTab),
   JSON.stringify({ otherTab, mine: mineNow.raw.value, listedMine, otherAfter }));
+// the one watch, the one recording and the interception rules belong to the session that started
+// them: this session's stop or clear leaves another session's alone (2026-12-11)
+await call('pi_watch', { url: base + '?other-watch=1', settle: 300 }, OTHER);
+const myUnwatch = await call('pi_unwatch');
+const theirNetwork = await call('pi_network', {}, OTHER);
+await call('pi_unwatch', {}, OTHER);
+check('this session cannot stop another session\'s watch',
+  myUnwatch.isError && myUnwatch.raw.refused === 'unwatch' && !theirNetwork.isError,
+  JSON.stringify({ mine: myUnwatch.text.slice(0, 100), theirs: theirNetwork.text.slice(0, 80) }));
+await call('pi_intercept', { pattern: 'api/never-called', action: 'fail' }, OTHER);
+const myClear = await call('pi_intercept', { clear: true });
+const theirClear = await call('pi_intercept', { clear: true }, OTHER);
+check('this session\'s clear leaves another session\'s interception rule in place',
+  !myClear.isError && Array.isArray(theirClear.raw.disarmed) && theirClear.raw.disarmed.length === 1,
+  JSON.stringify({ mine: myClear.text.slice(0, 120), theirs: theirClear.text.slice(0, 120) }));
+const theirRec = await call('pi_record_start', { label: 'other-session' }, OTHER);
+const myStop = await call('pi_record_stop');
+const theirStop = await call('pi_record_stop', {}, OTHER);
+check('this session cannot stop another session\'s recording',
+  !theirRec.isError && myStop.isError && myStop.raw.refused === 'record' && !theirStop.isError,
+  JSON.stringify({ start: theirRec.text.slice(0, 80), mine: myStop.text.slice(0, 100), theirs: theirStop.text.slice(0, 100) }));
 const otherClose = await call('pi_close_all', {}, OTHER);
 const otherLeft = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).length;
 check('the other session\'s own close-all removes its tab', !otherClose.isError && otherLeft === 0, otherClose.text.slice(0, 160));

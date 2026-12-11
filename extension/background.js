@@ -952,7 +952,7 @@ async function handle(cmd) {
         return { refused: 'not-my-window', tabId: id, why: 'recording needs the tab active, and that tab is not in Pi\'s window' };
       }
       await chrome.tabs.update(id, { active: true }).catch(() => undefined);
-      recording = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now() };
+      recording = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now(), piSession: cmd.piSession };
       own(id, 'record');
       await withDebugger(id, async (target) => {
         await cdp(target, 'Page.enable');
@@ -972,6 +972,10 @@ async function handle(cmd) {
         if (lostRecording) return { ok: false, lost: true, tabId: lostRecording.tabId, session: lostRecording.session,
           frames: lostRecording.frames, why: 'the recording ended when its attachment went away' };
         return { ok: false, why: 'not recording' };
+      }
+      // the one recording belongs to the session that started it
+      if (recording.piSession && recording.piSession !== cmd.piSession) {
+        return { refused: 'record', tabId: recording.tabId, why: 'the recording belongs to another session' };
       }
       const { tabId, session, frames, startedAt } = recording;
       // closing a tab does not always fire a detach, so the tab itself is asked for
@@ -1070,7 +1074,7 @@ async function handle(cmd) {
     case 'watch': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
       if (watched) return { ok: false, why: 'already watching tab ' + watched.tabId, tabId: watched.tabId };
-      watched = { tabId: id, requests: [], console: [], errors: [], bodies: new Map() };
+      watched = { tabId: id, requests: [], console: [], errors: [], bodies: new Map(), piSession: cmd.piSession };
       own(id, 'watch');
       // through withDebugger, so an attachment the click path already holds is reused
       await withDebugger(id, async (target) => {
@@ -1099,6 +1103,10 @@ async function handle(cmd) {
     }
     case 'unwatch': {
       if (!watched) return { ok: true, why: 'nothing was being watched' };
+      // the one watch belongs to the session that started it: another session's stop would end its work
+      if (watched.piSession && watched.piSession !== cmd.piSession) {
+        return { refused: 'unwatch', tabId: watched.tabId, why: 'the watch belongs to another session' };
+      }
       const { tabId } = watched;
       watched = null;
       await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined);
@@ -1452,14 +1460,19 @@ async function handle(cmd) {
     case 'intercept': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
       if (cmd.clear) {
-        // every tab that was armed is disarmed, not just whichever is last used now
-        const tabs = [...new Set(interceptRules.map((r) => r.tabId).filter((t) => typeof t === 'number'))];
-        interceptRules = [];
+        // every tab this session armed is disarmed, not just whichever is last used now; another
+        // session's rules are its own, and a tab still holding one keeps interception on (2026-12-11)
+        const mineR = (r) => (r.piSession || DEFAULT_SESSION) === cmd.piSession;
+        const clearing = interceptRules.filter(mineR);
+        interceptRules = interceptRules.filter((r) => !mineR(r));
+        const tabs = [...new Set(clearing.map((r) => r.tabId).filter((t) => typeof t === 'number'))];
         for (const t of tabs.length ? tabs : [id]) {
+          if (interceptRules.some((r) => r.tabId === t)) continue;
           await withDebugger(t, (target) => cdp(target, 'Fetch.disable')).catch(() => undefined);
           await release(t, 'intercept');
         }
-        return { tabId: id, intercepting: 0, cleared: true, disarmed: tabs };
+        return { tabId: id, intercepting: interceptRules.filter(mineR).length, cleared: true, disarmed: tabs,
+                 ...(interceptRules.length ? { othersKept: interceptRules.length } : {}) };
       }
       if (!cmd.pattern) return { tabId: id, ok: false, why: 'give a pattern, for example "api/orders"' };
       if (String(cmd.pattern).length > 200) return { tabId: id, ok: false, why: 'pattern too long' };
@@ -1467,7 +1480,7 @@ async function handle(cmd) {
       // caller-supplied expression cannot backtrack the worker into a stall
       const glob = String(cmd.pattern).split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
       interceptRules.push({ pattern: new RegExp(glob, 'i'), action: cmd.action || 'fail',
-        to: cmd.to, delayMs: cmd.delayMs, error: cmd.error, tabId: id });
+        to: cmd.to, delayMs: cmd.delayMs, error: cmd.error, tabId: id, piSession: cmd.piSession });
       await withDebugger(id, async (t) => {
         await cdp(t, 'Fetch.enable', { patterns: [{ urlPattern: '*' }] });
       }).catch(() => undefined);
