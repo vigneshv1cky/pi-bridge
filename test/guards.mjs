@@ -892,8 +892,12 @@ const left = await call('pi_inventory');
 const tabsAfter = (await call('pi_tabs')).raw.tabs || [];
 check('close all leaves no tab in the record', tabsAfter.length === 0, JSON.stringify(tabsAfter.map((t) => t.url).slice(0, 4)));
 const windowsAfter = ((left.raw && left.raw.windows) || []).length;
-check('the suite leaves no window behind', windowsAfter <= windowsBefore,
-  'before ' + windowsBefore + ', after ' + windowsAfter);
+// Pi's window stays while another session has a tab in it, which is its close-all doing its job:
+// an agent working beside the suite keeps the window open, and that window is not the suite's
+const othersAtEnd = ((await call('pi_tabs', { all: true })).raw.tabs || []).filter((x) => x.session !== GUARD_SESSION);
+const keptForOthers = othersAtEnd.length > 0 && tidy.raw && tidy.raw.windowClosed === false ? 1 : 0;
+check('the suite leaves no window behind', windowsAfter <= windowsBefore + keptForOthers,
+  'before ' + windowsBefore + ', after ' + windowsAfter + (keptForOthers ? ', one kept for another session\'s tabs' : ''));
 
 const failed = results.filter((x) => !x.ok).length;
 // a run reported only a total, so a single failure in sixty was invisible without re-running
