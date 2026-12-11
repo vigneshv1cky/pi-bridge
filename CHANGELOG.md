@@ -25,6 +25,7 @@ Documents
 - The README's benchmark figures come from a run against build `e216b42`, after screenshots moved to the debugger: the screenshot row's maximum fell from 1323.3 ms to 52.6 ms, the browser's capture limit no longer applying, and its median rose from 43.8 to 50.5 ms; the look row's median rose from 50.0 to 66.1 ms with no change to that tool, which this run does not explain.
 
 Tests
+- The dialog close-button assertion sends a click that visibly did not take effect once more, as the component's plain-button assertion does: it lost its click in two of four runs on 2026-12-11, while the gate's answer, which is what it checks, was right every time.
 - A guard assertion opens a tab as an agent that has exited and requires the next close-all to close it, and a unit assertion names an unnamed client after its agent and passes only exited agents' sessions to a close-all; the unit assertion failed against the server before. Ninety-four guard and sixty-one unit assertions.
 - A guard assertion has two sessions take screenshots of their own background tabs at once: the visible tab must not move and each must be its own page. It failed against the code before. Ninety-three guard assertions.
 - Three guard assertions have a second session start a watch, an interception rule and a recording that this session then tries to stop or clear; all three failed against the code before the change, which ended the other session's work. Ninety-two guard assertions.
