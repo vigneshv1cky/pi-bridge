@@ -5,6 +5,7 @@ import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submi
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
 import { deadAttachment } from '../extension/lib/attachment.js';
+import { copyVerdict } from '../extension/lib/clipboard.js';
 import { watchExtension } from '../stamp.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -240,6 +241,20 @@ const slowStore = (initial) => {
   const none = deletionOutcome(['1', '2'], []);
   check('a deletion that failed, wholly or in part, is reported as a failure',
     total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
+}
+
+// ---- reading back what the app copied --------------------------------------------
+// The clipboard is the owner's as well as the page's: text read after Copy is the page's only when
+// the copy is proved, by the app's copy event or by a clipboard read before that changed since.
+{
+  const unreadBefore = copyVerdict({ before: { error: 'Document is not focused.' }, text: 'owner-secret', copied: false });
+  const copiedEvent = copyVerdict({ before: { error: 'Document is not focused.' }, text: 'cell text', copied: true });
+  const unchanged = copyVerdict({ before: { text: 'same' }, text: 'same', copied: false });
+  const changed = copyVerdict({ before: { text: 'old' }, text: 'new', copied: false });
+  check('a clipboard read counts only when the copy is proved, so the owner\'s own clipboard is never returned as page text',
+    unreadBefore.ok === false && copiedEvent.ok === true && unchanged.ok === false && unchanged.clipboardUnchanged === true
+      && changed.ok === true,
+    JSON.stringify({ unreadBefore, copiedEvent, unchanged, changed }));
 }
 
 // ---- a slow page is not a dead attachment -----------------------------------------
