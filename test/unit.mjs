@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -143,6 +143,19 @@ const slowStore = (initial) => {
   const pick = pickDefaultTab({ lastUsed: new Map([[5, 200], [6, 100]]), opened: new Set([5, 6]),
     tabs: [{ id: 5, windowId: 900, groupId: -1 }, { id: 6, windowId: 100, groupId: 3 }], agentWindow: 100, piGroupId: 3 });
   check('a call naming no tab skips a recorded tab the owner has taken into his own window', pick === 6, String(pick));
+}
+
+// ---- reopening a closed tab or window ---------------------------------------------------
+{
+  const tab = { tab: { sessionId: '7', windowId: 100 } };
+  const win = { window: { sessionId: '8' } };
+  const unconfirmed = restoreRefusal({ entry: tab });
+  const confirmOnly = restoreRefusal({ entry: win, confirm: true });
+  const both = restoreRefusal({ entry: win, force: true, confirm: true });
+  const missing = restoreRefusal({ entry: null, force: true, confirm: true });
+  check('reopening a closed tab or window needs force and confirm together, and an unknown id is an error',
+    !!unconfirmed && unconfirmed.refused === 'restore' && !!confirmOnly && both === null && !!missing && missing.ok === false,
+    JSON.stringify({ unconfirmed, confirmOnly, both, missing }));
 }
 
 // ---- reset ---------------------------------------------------------------------------

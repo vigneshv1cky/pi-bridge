@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
@@ -1798,9 +1798,18 @@ async function handle(cmd) {
       })) };
     }
     case 'restoreSession': {
-      const sessionId = String(cmd.id || '').replace(/^(tab|win):/, '');
-      await chrome.sessions.restore(sessionId);
-      return { restored: cmd.id };
+      // the id must name something Chrome still remembers: a missing one used to reach Chrome as an
+      // empty id. Reopening needs force and confirm together, by the rule in lib/tabRecord.js
+      const want = String(cmd.id || '');
+      const recent = await chrome.sessions.getRecentlyClosed({ maxResults: 25 }).catch(() => []);
+      const entry = recent.find((s) => (s.tab && (want === 'tab:' + s.tab.sessionId || want === s.tab.sessionId))
+        || (s.window && (want === 'win:' + s.window.sessionId || want === s.window.sessionId))) || null;
+      const no = restoreRefusal({ entry, force: cmd.force, confirm: cmd.confirm });
+      if (no) return { id: want, ...no };
+      // what comes back is not claimed: it was reopened on purpose, and it is the owner's or a stranger's
+      const back = await chrome.sessions.restore(entry.tab ? entry.tab.sessionId : entry.window.sessionId);
+      return { restored: want, tabId: back && back.tab ? back.tab.id : undefined,
+               windowId: back && back.window ? back.window.id : (back && back.tab ? back.tab.windowId : undefined) };
     }
     case 'bookmarks': {
       const q = cmd.q || '';

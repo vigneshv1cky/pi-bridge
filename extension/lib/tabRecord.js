@@ -121,6 +121,21 @@ export function pickDefaultTab({ lastUsed, opened, tabs = [], agentWindow, piGro
   return best;
 }
 
+// Reopening a recently closed tab or window. Chrome reopens a window, and a tab whose window has
+// gone, outside Pi's window, and may bring what it reopens to the front, so a restore is creation
+// outside Pi's window and needs force and confirm together, as a close outside it does. Until
+// 2026-12-10 any listed id was reopened on request, the owner's windows included, and a missing id
+// was handed to Chrome as an empty one.
+//   entry  the recently closed session the id names, or null when it names none
+export function restoreRefusal({ entry, force, confirm }) {
+  if (!entry || !(entry.tab || entry.window)) {
+    return { ok: false, why: 'no recently closed tab or window has that id: list them with pi_closed' };
+  }
+  if (force === true && confirm === true) return null;
+  return { refused: 'restore', why: 'reopening creates a tab or window outside Pi\'s window, and Chrome may bring it to the front',
+           fix: 'pass force: true with confirm: true to reopen it anyway' };
+}
+
 // Closing every recorded tab for a reset, by the rule close-all keeps: a tab that refused to close
 // stays in the record and is reported. Until 2026-12-10 a reset cleared the record afterwards,
 // refused tabs and all, while the stored copy kept them, so the two disagreed and the survivors
