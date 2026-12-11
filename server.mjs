@@ -44,10 +44,8 @@ let nextId = 1;
 
 const TOKEN = process.env.PI_BRIDGE_TOKEN || DEFAULT_TOKEN;
 
-const wss = new WebSocketServer({
-  host: '127.0.0.1', port: PORT,
-  // only the extension presenting the shared token may drive the browser
-  verifyClient: ({ req }, done) => {
+// only the extension presenting the shared token may drive the browser
+const verifyClient = ({ req }, done) => {
     // a web page always sends an Origin on a WebSocket handshake; the extension sends its
     // own chrome-extension:// origin or none. A page that somehow learned the token still
     // gets no further than this.
@@ -59,9 +57,8 @@ const wss = new WebSocketServer({
     // a rejected handshake and a silent extension look identical without this line
     process.stderr.write(ok ? 'handshake accepted\n' : 'handshake rejected: token mismatch or missing\n');
     done(ok, 401, 'bad token');
-  },
-  handleProtocols: () => 'pi-bridge.' + TOKEN,
-});
+};
+const handleProtocols = () => 'pi-bridge.' + TOKEN;
 let proxyTo = null;   // set when another instance already owns the extension
 
 // A recording is frames on disk plus the times they were painted. The video is
@@ -78,7 +75,7 @@ function keepFrame(msg) {
   recording.frames.push({ i: msg.i, file, ts: Number(msg.ts || 0), takenAt: Date.now(), w: msg.w || 0, h: msg.h || 0 });
 }
 
-wss.on('error', (e) => {
+function onSocketError(e) {
   if (e && e.code === 'EADDRINUSE') {
     // a long-lived instance owns the browser; act as a stdio front for it instead of exiting
     proxyTo = `http://127.0.0.1:${Number(process.env.PI_BRIDGE_HTTP_PORT || 8792)}/call`;
@@ -86,9 +83,9 @@ wss.on('error', (e) => {
     return;
   }
   process.stderr.write('pi-bridge socket error: ' + (e && e.message) + '\n');
-});
+}
 
-wss.on('connection', (ws) => {
+function onConnection(ws) {
   extension = ws;
 
   ws.on('message', (raw) => {
@@ -109,7 +106,41 @@ wss.on('connection', (ws) => {
       entry.resolve({ ok: false, error: 'the extension disconnected before answering' });
     }
   });
-});
+}
+
+function openSocket() {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: PORT, verifyClient, handleProtocols });
+  server.on('error', onSocketError);
+  server.on('connection', onConnection);
+  return server;
+}
+let wss = openSocket();
+
+// A copy that found the socket taken forwards to the HTTP door of the copy that holds it. When
+// that door does not answer, the holder has gone or opens no door, and until 2026-12-10 every
+// call then failed with "proxy failed" for as long as this process lived. The socket is taken
+// over when it is free; resolves whether it was. The door is not retried: a copy that takes over
+// serves its own client, and the command line falls back to a copy of its own.
+function takeOver() {
+  return new Promise((resolve) => {
+    const next = new WebSocketServer({ host: '127.0.0.1', port: PORT, verifyClient, handleProtocols });
+    next.once('listening', () => {
+      next.on('error', onSocketError);
+      next.on('connection', onConnection);
+      wss = next;
+      proxyTo = null;
+      process.stderr.write('pi-bridge took over the socket: the instance that held it has gone\n');
+      resolve(true);
+    });
+    next.once('error', () => { try { next.close(); } catch { /* never bound */ } resolve(false); });
+  });
+}
+
+// the extension dials again every 400 ms once its socket has closed
+async function waitForExtension(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until && !(extension && extension.readyState === 1)) await new Promise((r) => setTimeout(r, 50));
+}
 
 // an open socket alone does not keep an MV3 worker alive; traffic does, so ping it
 setInterval(() => {
@@ -509,11 +540,21 @@ async function callToolInner(name, args = {}) {
   // (2026-12-08).
   if (proxyTo) {
     // the door in front requires the token, so the proxy has to present it too
-    const r = await fetch(proxyTo, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
-      body: JSON.stringify({ name, args }),
-    }).then((x) => x.json()).catch((e) => ({ content: [{ type: 'text', text: 'proxy failed: ' + e.message }], isError: true }));
-    return r;   // the running instance already shaped the MCP result
+    let reply = null;
+    try {
+      const res = await fetch(proxyTo, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-token': TOKEN },
+        body: JSON.stringify({ name, args }),
+      });
+      const body = await res.text();
+      // the running instance already shaped the MCP result; anything else is its refusal, passed on
+      try { reply = JSON.parse(body); } catch { reply = { content: [{ type: 'text', text: `the running instance answered ${res.status}: ${body.slice(0, 160)}` }], isError: true }; }
+    } catch { /* nothing answered at the door */ }
+    if (reply) return reply;
+    if (!(await takeOver())) {
+      return { content: [{ type: 'text', text: `another instance holds the bridge socket on port ${PORT} and opens no HTTP door, so this one cannot reach the extension: start that instance with PI_BRIDGE_HTTP=1, or stop it so this one can take over` }], isError: true };
+    }
+    await waitForExtension(3000);
   }
   if (name === 'pi_status') {
     const connected = !!extension && extension.readyState === 1;

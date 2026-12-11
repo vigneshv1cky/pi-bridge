@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Twenty-two commits after the `v0.2.0` tag, this one included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Thirty-one commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -14,6 +14,7 @@ Documents
 - The commit count here, the build-stamp row's file count and close-all's description match the code again, and the two open findings that contradict the README's promises, restore outside Pi's window and Enter inside a frame, are listed under Known limits until they are fixed.
 
 Command line
+- A second copy of the server takes the socket over once the copy holding it has gone, and says plainly when that copy opens no HTTP door. It forwarded every call to a door that might not exist, answered "proxy failed" for as long as it lived, and never took over; MCP clients start such copies, and `pb`'s fallback is one.
 - `pb` gives every call temporary files of its own. Calls made side by side shared `/tmp/pb.req` and `/tmp/pb.out`: six parallel calls in the new test all printed one call's reply.
 - `pb` passes the token to curl on stdin. It was a curl argument, visible in the process list, which the HTTP door's refusal of a token in the url exists to prevent.
 - `pb` waits for a slow call. It abandoned any call after three seconds and sent it again through the fallback, so a slow call acted twice; it now falls back only when nothing listens on the door, and honours `PI_BRIDGE_HTTP_PORT`.
@@ -62,6 +63,7 @@ Tests
 - Two unit assertions cover closing a window: force and confirm together for any window holding a tab outside the record, confirm alone for Pi's own. The first failed against the code it replaces.
 - Three unit assertions cover deleting saved groups: confirm, the title, and the outcome. All three failed against the code they replace. Twenty-three unit assertions now.
 - Three unit assertions cover the journal: an action is replayed, a refusal is not, and two overlapping calls with one key act once. The second and third failed against the code they replace. Twenty-six unit assertions now.
+- A unit assertion starts two copies of the server on spare ports, the first without a door: the second must explain while the first holds the socket and answer for itself once it has gone. It failed against the code it replaces. Forty-four unit assertions.
 - A guard assertion reads a page's token response back through the network reply and the HAR, and a unit assertion does the same offline; both failed before the fix. Seventy-five guard and forty-three unit assertions.
 - A guard assertion presses Enter in a field inside a frame's form, which submitted before the fix; a unit assertion covers which frame answers. Seventy-four guard and forty-two unit assertions.
 - A unit assertion requires proof of the copy before a clipboard read counts; it failed against the code it replaces. Forty-one unit assertions.

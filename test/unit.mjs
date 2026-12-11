@@ -53,6 +53,7 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PAS
 // Chrome numbers tabs afresh in every browser session, so a record written in an earlier one
 // names tabs that are gone, and its numbers are handed out again, to the owner's tabs as well.
 const settle = () => new Promise((r) => setTimeout(r, 0));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const memoryStore = (initial) => {
   const box = { stored: initial };
   return { box, read: async () => box.stored, write: async (ids) => { box.stored = ids; } };
@@ -288,6 +289,49 @@ const slowStore = (initial) => {
     JSON.stringify({ busy, gone, unknown, detached, closed, other }));
 }
 
+// ---- a second server copy ----------------------------------------------------------
+// Two copies on spare ports, with a test token and a home folder of their own: the first holds the
+// socket and opens no HTTP door, as a copy an MCP client starts does. The second must say so
+// plainly, and must take the socket over once the first has gone.
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const sock = await free(); const doorPort = await free();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-two-'));
+  const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(sock), PI_BRIDGE_HTTP_PORT: String(doorPort),
+    PI_BRIDGE_TOKEN: 'two-copies-test', PI_BRIDGE_WATCH: '0' };
+  delete env.PI_BRIDGE_HTTP;
+  const start = () => {
+    const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let buf = ''; let n = 0; const waiting = new Map();
+    child.stdout.on('data', (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        try { const m = JSON.parse(line); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } catch { /* not a reply */ }
+      }
+    });
+    const rpc = (method, params) => new Promise((resolve) => { const id = ++n; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+    const tool = async (name) => { const m = await rpc('tools/call', { name, arguments: {} }); const c = ((m.result && m.result.content) || [])[0] || {};
+      return { text: c.text || '', isError: !!(m.result && m.result.isError) }; };
+    return { child, rpc, tool };
+  };
+  const first = start();
+  await sleep(600);
+  const second = start();
+  await sleep(600);
+  await second.rpc('initialize', {});
+  const whileHeld = await second.tool('pi_status');
+  first.child.kill('SIGKILL');
+  await sleep(300);
+  const afterExit = await second.tool('pi_status');
+  second.child.kill('SIGKILL');
+  fs.rmSync(home, { recursive: true, force: true });
+  const statusAfter = (() => { try { return JSON.parse(afterExit.text); } catch { return null; } })();
+  check('a second server copy says plainly that the first has no door, and takes the socket over once it has gone',
+    whileHeld.isError && /no HTTP door/i.test(whileHeld.text) && !!statusAfter && statusAfter.port === sock,
+    JSON.stringify({ whileHeld: whileHeld.text.slice(0, 120), afterExit: afterExit.text.slice(0, 120) }));
+}
+
 // ---- the shell helper ------------------------------------------------------------
 // pb runs against a stand-in door on a spare port, with a home folder of its own, so neither the
 // owner's token nor his bridge is involved. A shim in front of curl records the arguments curl
@@ -345,7 +389,6 @@ const slowStore = (initial) => {
 // ---- the extension watcher -------------------------------------------------------
 // The server rewrites the build stamp inside the folder it watches, so a watcher that hears its
 // own write rewrites the stamp again: every 0.4 to 1.3 s on the live server on 2026-12-10.
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-watch-'));
   fs.mkdirSync(path.join(dir, 'lib'));
