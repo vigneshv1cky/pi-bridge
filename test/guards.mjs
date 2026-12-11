@@ -723,7 +723,24 @@ check('another session\'s tab is not this session\'s default, not in its list, a
   JSON.stringify({ otherTab, mine: mineNow.raw.value, listedMine, otherAfter }));
 // the one watch, the one recording and the interception rules belong to the session that started
 // them: this session's stop or clear leaves another session's alone (2026-12-11)
-await call('pi_watch', { url: base + '?other-watch=1', settle: 300 }, OTHER);
+// a page another session has open is its own, not a tab to hand to this session
+const sharedOther = (await call('pi_navigate', { url: base + '?shared-url=1' }, OTHER)).raw.tabId;
+const sharedMine = (await call('pi_navigate', { url: base + '?shared-url=1' })).raw.tabId;
+check('a page another session has open is not handed to this session',
+  typeof sharedOther === 'number' && typeof sharedMine === 'number' && sharedMine !== sharedOther, JSON.stringify({ sharedOther, sharedMine }));
+const otherWatch = await call('pi_watch', { url: base + '?other-watch=1', settle: 300 }, OTHER);
+// while another session watches a tab, this session's page load opens a tab of its own and leaves the
+// watched one where it is, and the capture is not this session's to read. On 2026-12-11 a measurement
+// run loaded its test pages into the tab another agent was watching
+const watchedTab = otherWatch.raw.tabId;
+const loadedWhileWatched = await call('pi_navigate', { url: base + '?mine-while-watched=1' });
+const watchedNow = ((await call('pi_tabs', { all: true })).raw.tabs || []).find((x) => x.id === watchedTab);
+const readTheirs = await call('pi_network');
+check('while another session watches a tab, this session\'s page load opens its own and leaves the watched one alone',
+  typeof watchedTab === 'number' && loadedWhileWatched.raw.tabId !== watchedTab && !!watchedNow && /other-watch=1/.test(watchedNow.url || ''),
+  JSON.stringify({ watchedTab, loaded: loadedWhileWatched.raw.tabId, watchedUrl: watchedNow && watchedNow.url }));
+check('another session\'s network log is not this session\'s to read', readTheirs.isError && readTheirs.raw.refused === 'watch',
+  readTheirs.text.slice(0, 120));
 const myUnwatch = await call('pi_unwatch');
 const theirNetwork = await call('pi_network', {}, OTHER);
 await call('pi_unwatch', {}, OTHER);

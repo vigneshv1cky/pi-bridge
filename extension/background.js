@@ -494,7 +494,7 @@ function saveWatchSoon() {
   watchSaveTimer = setTimeout(() => {
     watchSaveTimer = null;
     if (!watched) { chrome.storage.session.remove(WATCH_STORE).catch(() => undefined); return; }
-    chrome.storage.session.set({ [WATCH_STORE]: { tabId: watched.tabId,
+    chrome.storage.session.set({ [WATCH_STORE]: { tabId: watched.tabId, piSession: watched.piSession,
       requests: watched.requests.slice(-200), console: watched.console.slice(-120), errors: watched.errors.slice(-80),
       bodyMirror: (watched.bodyMirror || []).slice(-50) } })
       .catch(() => undefined);
@@ -510,7 +510,7 @@ async function restoreWatch() {
   const bodies = new Map();
   for (const b of kept.bodyMirror || []) bodies.set(b.id, { body: b.body, kind: b.kind, url: b.url, restored: true });
   watched = { tabId: kept.tabId, requests: kept.requests || [], console: kept.console || [], errors: kept.errors || [],
-              bodies, bodyMirror: (kept.bodyMirror || []).slice(), restored: true };
+              bodies, bodyMirror: (kept.bodyMirror || []).slice(), restored: true, piSession: kept.piSession };
   return watched;
 }
 
@@ -1129,7 +1129,7 @@ async function handle(cmd) {
     case 'unwatch': {
       if (!watched) return { ok: true, why: 'nothing was being watched' };
       // the one watch belongs to the session that started it: another session's stop would end its work
-      if (watched.piSession && watched.piSession !== cmd.piSession) {
+      if (!watchIsTheirs(cmd.piSession)) {
         return { refused: 'unwatch', tabId: watched.tabId, why: 'the watch belongs to another session' };
       }
       const { tabId } = watched;
@@ -1144,6 +1144,8 @@ async function handle(cmd) {
     case 'network': {
       await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
+      // another session's capture is its own: its traffic is not this session's to read
+      if (!watchIsTheirs(cmd.piSession)) return notTheirWatch(watched.tabId);
       if (cmd.withBodies) {
         // the body belongs to the response, not to the request that began it
         for (const r of watched.requests) {
@@ -1161,6 +1163,7 @@ async function handle(cmd) {
     case 'console': {
       await restoreWatch();
       if (!watched) return { ok: false, why: 'call pi_watch first: the buffer only fills while a page is watched' };
+      if (!watchIsTheirs(cmd.piSession)) return notTheirWatch(watched.tabId);
       const filter = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
       const pick = (list) => list.filter((r) => (filter ? filter.test(r.text || '') : true)).slice(-(cmd.limit || 60));
       return { tabId: watched.tabId, console: pick(watched.console), errors: pick(watched.errors),
@@ -1575,6 +1578,7 @@ async function handle(cmd) {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
       await restoreWatch();
       if (!watched) return { ok: false, why: 'watch the page first: a HAR needs something to have happened' };
+      if (!watchIsTheirs(cmd.piSession)) return notTheirWatch(watched.tabId);
       const entries = [];
       const byId = new Map();
       for (const r of watched.requests) {
@@ -1926,7 +1930,7 @@ async function handle(cmd) {
         if (!tabs.length || !groupIds.size) continue;
         // both proofs, as the description promises: the tab is ours and it sits in a Pi
         // group. Either alone can be true of a window the owner is using
-        const allOurs = tabs.every((t) => opened.has(t.id) && groupIds.has(t.groupId));
+        const allOurs = tabs.every((t) => opened.has(t.id) && groupIds.has(t.groupId) && sessionOf(t.id) === cmd.piSession);
         if (!allOurs) continue;
         const ids = tabs.map((t) => t.id);
         // ungroup before closing, or Chrome saves the group as a chip in the bookmarks bar
@@ -2163,8 +2167,10 @@ async function handle(cmd) {
     case 'navigate': {
       // asking for a page we already have open costs nothing: do not reload it
       const norm = (u) => { try { const p = new URL(u); return p.origin + p.pathname.replace(/\/$/, '') + p.search; } catch { return u; } };
-      if (watched && opened.has(watched.tabId)) {
-        // the watcher is attached to one tab, so that tab is the one that navigates
+      // the watcher is attached to one tab, so that tab is the one that navigates, but only for the
+      // session that owns the watch: another session's page load went into it until 2026-12-11, and
+      // a measurement run loaded its test pages into the tab AlphaDesk was watching
+      if (watched && opened.has(watched.tabId) && watchIsTheirs(cmd.piSession)) {
         await chrome.tabs.update(watched.tabId, { url: cmd.url }).catch(() => undefined);
         const untilW = Date.now() + (cmd.timeout || 15000);
         let stateW = 'timeout';
@@ -2182,7 +2188,7 @@ async function handle(cmd) {
       if (cmd.reuse !== false && agentWindow !== undefined) {
         const want = norm(cmd.url);
         const same = (await chrome.tabs.query({ windowId: agentWindow }))
-          .find((t) => t.id && opened.has(t.id) && norm(t.url || '') === want);
+          .find((t) => t.id && opened.has(t.id) && sessionOf(t.id) === cmd.piSession && norm(t.url || '') === want);
         if (same) { lastUsed.set(same.id, Date.now()); return { tabId: same.id, state: 'reused', title: same.title }; }
       }
       const id = await tabFor(cmd.url, cmd.allowLocal === true, cmd.piSession);
@@ -3129,6 +3135,9 @@ chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });   // 30 s is Chrome
 chrome.alarms.onAlarm.addListener(() => connect());   // the single-flight guard lives in connect()
 
 function markOpened(id, session = DEFAULT_SESSION) { record.mark(id, session); }
+// whose the one watch is: a watch from before sessions, or restored without an owner, is the default session's
+const watchIsTheirs = (session) => !!watched && (watched.piSession || DEFAULT_SESSION) === session;
+const notTheirWatch = (tabId) => ({ refused: 'watch', tabId, why: 'the watch belongs to another session' });
 const sessionOf = (id) => record.sessionOf(id);
 
 function unmarkOpened(id) { record.unmark(id); }
