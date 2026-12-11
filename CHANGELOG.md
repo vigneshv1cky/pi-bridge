@@ -4,7 +4,7 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 ## Unreleased — 2026-12-10
 
-Thirty-six commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
+Thirty-seven commits after the `v0.2.0` tag, the last of them included. The version stays 0.2.0 in the manifest and the package until a release is cut, and both now read it from those two files rather than repeating it.
 
 Install
 - The extension watcher ignores the build stamp. The stamp lives inside the folder it watches and is rewritten with a fresh timestamp on every change, so the watcher heard its own write and rewrote the stamp again, printing "extension changed" every 0.4 to 1.3 s on the live server until a command happened to be in flight. The watcher moved to `stamp.mjs`, beside the stamp.
@@ -41,6 +41,7 @@ Submissions
 - A check that cannot answer refuses, reported as `unverified`. A wheel no longer asks, since it presses nothing.
 - Enter, or a line break typed as text, with the caret inside a frame is checked. The top document sees only the frame element, which is no field in a form, so the key went out unchecked and the frame's form submitted; every frame is now asked what holds its caret, the frame with a field or an editable body answers, and no single answer is a refusal.
 - Five corrections to the shared check, from an independent review of it the same day. Enter in a component's field inside a form is refused again: the check followed focus into the component and then looked for a form only inside it. A dialog's close button is not a submit, because a form whose method is dialog sends nothing. A frame counts against a press only under a coordinate, as it did before, so a selector, label or role-and-name press aimed at an iframe editor works again. Inside a frame, a control needs the yes when it belongs to the frame's form, not merely when it sits inside one, so a link in a framed sign-in form clicks. A line break typed into a textarea or an editor is text; it is refused only from a single-line field in a form or on a submit control.
+- A component that declares itself a submit is one. Component libraries' buttons submit their form by script, and the check knew only native buttons and inputs, so a custom element or a button-role element carrying `type=submit` was pressed without a yes, including when the press landed on the native button the component renders in its shadow root, which belongs to no form. The component now answers for that press, its form being the one its `form` attribute names or the one around it. A component that submits without declaring `type=submit` is still not seen; nothing outside its script says what it does.
 - A label click whose match has no box on screen says so. Its fallback ran the label as a CSS selector, which is never valid, and reported a press that did not happen.
 - The frame search of a label click lowercases the label as every other search does. It compared a lowercased page label with the label as typed, so a label with a capital letter never matched there.
 - The pagination walk, key presses and pointer actions list `confirm` in their schemas; all three already asked for it in their refusals.
@@ -63,6 +64,7 @@ Tools
 - Two declarations nothing called, the activation option three call sites passed to a helper that never read it, and the stale `extension/lib/build.json` are gone. The comment above the helper now describes what it does.
 
 Tests
+- Three guard assertions cover components in a form: one that declares itself a submit in light DOM and one whose button sits in its shadow root, both refused, and one whose plain button must still press. Eighty-two guard assertions.
 - A unit assertion starts a copy of the server on a spare port, has it convert a four-second clip to a GIF, and sends a status call 300 ms in: the reply must come first. Against the code it replaces, it came 7 ms after the GIF's. Forty-nine unit assertions.
 - A guard assertion uploads a link in the temporary folder that points outside it, and two unit assertions cover links to a file outside, to a key and to nothing, and a root reached through a link; all three failed against the code they replace. Seventy-nine guard and forty-eight unit assertions.
 - Two guard assertions try five ways for a style to reach an address, each alone after a clear, and require an ordinary style to still apply; the first failed on all five against the code it replaces. Two unit assertions cover the value pattern on the browser's serialisation and the media width; the old pattern, on values as typed, missed all five it was tried with: `image-set()` with a string, an escaped `url(`, `src(`, `image(` and `element(`. Seventy-eight guard and forty-six unit assertions.

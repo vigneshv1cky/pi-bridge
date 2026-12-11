@@ -35,18 +35,44 @@ export function submitProbe(spec) {
     // a nested document hides what a press inside it reaches; an embedded image, video or PDF does not
     const inFrame = /^(IFRAME|FRAME)$/.test(el.tagName);
     const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
+    // a component that declares itself a submit, a custom element or anything with a button role
+    // carrying type=submit, submits its form by script, where no native check can see it
+    const declares = (n) => n.nodeType === 1 && /^submit$/i.test(String(n.getAttribute('type') || ''))
+      && (n.tagName.includes('-') || String(n.getAttribute('role') || '').toLowerCase() === 'button');
     let control = null;
+    let scripted = false;
     for (let n = el; n && !control; n = up(n)) {
-      if (n.matches && n.matches('button, input, select, textarea, label, a[href], area[href], summary')) control = n;
+      if (n.matches && n.matches('button, input, select, textarea, label, a[href], area[href], summary')) {
+        control = n;
+        // a native control a component renders in its shadow root belongs to no form, so the
+        // component around it answers for the press when it declares itself a submit
+        if (!n.form && n.getRootNode() !== n.ownerDocument) {
+          for (let h = up(n); h && h.tagName !== 'FORM'; h = up(h)) if (declares(h)) { control = h; scripted = true; break; }
+        }
+      } else if (declares(n)) {
+        control = n;
+        scripted = true;
+      }
     }
     // a label hands the press to the control it labels
-    if (control && control.tagName === 'LABEL' && control.control) control = control.control;
-    const form = (control && control.form) || null;
+    if (control && !scripted && control.tagName === 'LABEL' && control.control) control = control.control;
+    // a scripted submit's form is the one its form attribute names, or the one around it
+    const formOf = (c) => {
+      if (!scripted) return c.form || null;
+      const named = c.getAttribute('form');
+      const byId = named ? c.ownerDocument.getElementById(named) : null;
+      if (byId && byId.tagName === 'FORM') return byId;
+      for (let n = up(c); n; n = up(n)) if (n.tagName === 'FORM') return n;
+      return null;
+    };
+    const form = control ? formOf(control) : null;
     // a form whose method is dialog only closes its dialog: nothing leaves the page
     const method = form ? String(control.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase() : '';
-    const submits = !!form && method !== 'dialog' && !control.matches(':disabled')
-      && ((control.tagName === 'BUTTON' && control.type === 'submit')
-        || (control.tagName === 'INPUT' && (control.type === 'submit' || control.type === 'image')));
+    // a component's own disabled state is its script's to honour, so a scripted submit stays one
+    const submits = !!form && method !== 'dialog' && (scripted
+      || (!control.matches(':disabled')
+        && ((control.tagName === 'BUTTON' && control.type === 'submit')
+          || (control.tagName === 'INPUT' && (control.type === 'submit' || control.type === 'image')))));
     // in a form: the control's own form, or any form around the element, crossing shadow roots,
     // because a field inside a component belongs to the form around the component
     let around = false;

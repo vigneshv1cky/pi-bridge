@@ -392,6 +392,60 @@ check('a link in an upload root to a file outside it: refused',
   r.isError && r.raw.refused === 'upload' && /outside the upload roots/.test(String(r.raw.why || '')), r.text.slice(0, 200));
 // ---- end a link in an upload root ----
 
+// ---- a component's own submit button ----
+// a custom element that submits its form by script, as component libraries' buttons do, was
+// never seen as a submit, because only native buttons and inputs were (low finding,
+// 2026-12-10). One declares itself in light DOM, one renders its button in a shadow root, and a
+// third renders a plain button that submits nothing and must stay pressable
+extraPages.set('/component-submit.html', `<!doctype html><html><head><meta charset="utf-8"><title>component submit</title></head><body>
+<form method="get" action="/thanks.html"><input name="c">
+<x-submit type="submit" id="xs" style="display:inline-block;padding:12px 24px;border:1px solid #888">Send</x-submit>
+<y-submit type="submit" id="ys" style="display:inline-block"></y-submit>
+<z-picker id="zp" style="display:inline-block"></z-picker></form>
+<script>
+customElements.define('x-submit', class extends HTMLElement {
+  connectedCallback() { this.addEventListener('click', () => this.closest('form').requestSubmit()); } });
+customElements.define('y-submit', class extends HTMLElement { connectedCallback() {
+  this.attachShadow({ mode: 'open' }).innerHTML = '<button part="base" style="padding:12px 24px">Pay</button>';
+  this.addEventListener('click', () => this.closest('form').requestSubmit()); } });
+customElements.define('z-picker', class extends HTMLElement { connectedCallback() {
+  this.attachShadow({ mode: 'open' }).innerHTML = '<button id="next" style="padding:12px 24px">Next month</button>';
+  this.shadowRoot.getElementById('next').addEventListener('click', () => this.setAttribute('data-moved', 'yes')); } });
+</script></body></html>`);
+// each press gets a fresh copy of the page: a press that did submit leaves the tab on thanks.html,
+// and the next check would be asked about a page it never saw
+const openComponents = async (n) => {
+  await call('pi_navigate', { url: base + 'component-submit.html?n=' + n });
+  await new Promise((res) => setTimeout(res, 300));
+};
+const centre = async (sel) => {
+  const b = (((await call('pi_style', { selector: sel })).raw.nodes || [])[0] || {}).box;
+  return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : { x: 0, y: 0 };
+};
+await openComponents(1);
+r = await call('pi_pointer', { action: 'click', ...(await centre('#xs')) });
+check('a component that declares itself a submit: refused', r.isError && r.raw.refused === 'submit', r.text);
+await openComponents(2);
+r = await call('pi_pointer', { action: 'click', ...(await centre('#ys')) });
+check('a component whose submit button sits in its shadow root: refused', r.isError && r.raw.refused === 'submit', r.text);
+await openComponents(3);
+const zp = await centre('#zp');
+r = await call('pi_pointer', { action: 'click', ...zp });
+await new Promise((res) => setTimeout(res, 200));
+let moved = await call('pi_eval', { code: "document.getElementById('zp').getAttribute('data-moved')" });
+// a click lost on its way to the page, the suite's known flake (2026-12-11: two of three runs on
+// this check, while the same sequence landed every time alone), is sent once more; what this
+// check is about is the gate's answer, and the gate must allow both presses
+let again = null;
+if (moved.raw.value !== 'yes' && !r.isError) {
+  again = await call('pi_pointer', { action: 'click', ...zp });
+  await new Promise((res) => setTimeout(res, 200));
+  moved = await call('pi_eval', { code: "document.getElementById('zp').getAttribute('data-moved')" });
+}
+check('a component\'s plain button in a form is still pressed', !r.isError && !(again && again.isError) && moved.raw.value === 'yes',
+  JSON.stringify({ press: r.text.slice(0, 100), again: again ? again.text.slice(0, 100) : null, moved: moved.raw.value }));
+// ---- end a component's own submit button ----
+
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
 // this assertion fail about one run in two, so the test now waits for the url it clicked to
