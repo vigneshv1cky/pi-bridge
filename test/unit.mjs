@@ -4,6 +4,7 @@ import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaul
 import { submitRefusal, submittingKey, keyRefusal } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
+import { deadAttachment } from '../extension/lib/attachment.js';
 import { watchExtension } from '../stamp.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -206,6 +207,21 @@ const slowStore = (initial) => {
   const none = deletionOutcome(['1', '2'], []);
   check('a deletion that failed, wholly or in part, is reported as a failure',
     total.ok === false && partial.ok === false && none.ok !== false, JSON.stringify({ total, partial, none }));
+}
+
+// ---- a slow page is not a dead attachment -----------------------------------------
+// A deadline exists because a dead attachment never answers, but a page busy with script answers
+// late too; the browser's own list of attached tabs tells the two apart.
+{
+  const busy = deadAttachment(new Error('debugger did not answer Page.getFrameTree'), true);
+  const gone = deadAttachment(new Error('debugger did not answer Page.getFrameTree'), false);
+  const unknown = deadAttachment(new Error('debugger did not answer Page.getFrameTree'), undefined);
+  const detached = deadAttachment(new Error('Debugger is not attached to the tab with id: 5.'));
+  const closed = deadAttachment(new Error('No tab with id: 5.'));
+  const other = deadAttachment(new Error('Cannot find context with specified id'));
+  check('a command that timed out on a tab still attached is a slow page, not a dead attachment',
+    busy === false && gone === true && unknown === false && detached === true && closed === true && other === false,
+    JSON.stringify({ busy, gone, unknown, detached, closed, other }));
 }
 
 // ---- the shell helper ------------------------------------------------------------
