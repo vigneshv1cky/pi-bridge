@@ -1,7 +1,7 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from '../extension/lib/tabRecord.js';
-import { submitRefusal, submittingKey, keyRefusal, heldFocus } from '../extension/lib/submitGate.js';
+import { submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
 import { deadAttachment } from '../extension/lib/attachment.js';
@@ -605,6 +605,35 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
     !plain.refusal && plain.files.length === 1 && plain.files[0] === fs.realpathSync(path.join(root, 'plain.txt')),
     JSON.stringify(plain));
   fs.rmSync(top, { recursive: true, force: true });
+}
+
+// a press on a frame from another origin is judged by what the frame at the end of the path says
+// its point holds, path by path through nested frames; a press outside any frame asks nothing
+{
+  const asked = [];
+  const ask = (answers) => async (at, point) => { asked.push(at.join('.') + '@' + point.x + ',' + point.y); return answers.shift(); };
+  const plainTop = { found: true, submits: false, inFrame: false };
+  const notAsked = await insideFrames(plainTop, ask([]));
+  const oneDeep = await insideFrames({ submits: false, inFrame: true, framePath: [2], framePoint: { x: 10, y: 20 } },
+    ask([{ submits: true, inFrame: false }]));
+  const twoDeep = await insideFrames({ submits: false, inFrame: true, framePath: [2], framePoint: { x: 10, y: 20 } },
+    ask([{ submits: false, inFrame: true, framePath: [0], framePoint: { x: 1, y: 2 } }, { submits: false, inFrame: false, label: 'plain' }]));
+  check('a press on a frame of another origin is judged by what the frame at the end of the path says its point holds',
+    notAsked === plainTop && oneDeep.submits === true && twoDeep.submits === false && twoDeep.label === 'plain'
+      && JSON.stringify(asked) === JSON.stringify(['2@10,20', '2@10,20', '2.0@1,2']), JSON.stringify({ asked, oneDeep, twoDeep }));
+}
+// no answer, an answer that throws, frames without end and a frame that could not be mapped all
+// leave the press refused
+{
+  const start = () => ({ submits: false, inFrame: true, framePath: [1], framePoint: { x: 1, y: 1 } });
+  const silent = await insideFrames(start(), async () => null);
+  const thrown = await insideFrames(start(), async () => { throw new Error('no such frame'); });
+  const endless = await insideFrames(start(), async () => start());
+  const unmapped = await insideFrames({ submits: false, inFrame: true }, async () => ({ submits: false, inFrame: false }));
+  const refused = [silent, thrown, endless, unmapped].map((p) => !!submitRefusal(p, 'frame', { frames: true }));
+  check('a frame that cannot be asked, goes too deep, or could not be mapped leaves the press refused',
+    silent === null && thrown === null && endless === null && !!unmapped && unmapped.inFrame === true && refused.every(Boolean),
+    JSON.stringify({ silent, thrown, endless, unmapped, refused }));
 }
 
 const failed = results.filter((r) => !r).length;

@@ -446,6 +446,39 @@ check('a component\'s plain button in a form is still pressed', !r.isError && !(
   JSON.stringify({ press: r.text.slice(0, 100), again: again ? again.text.slice(0, 100) : null, moved: moved.raw.value }));
 // ---- end a component's own submit button ----
 
+// ---- a press aimed at a frame ----
+// a press aimed at an iframe by selector landed inside it unseen (low finding, 2026-12-10). A
+// frame of the page's own origin is looked into by the page, a frame from another origin is
+// asked itself, and an editor inside a frame must stay reachable: refusing every frame broke
+// that on 2026-12-10
+const crossBase = `http://localhost:${PORT}/`;
+extraPages.set('/frame-button.html', `<!doctype html><html><body style="margin:0"><form method="get" action="/thanks.html">
+<button style="width:100vw;height:100vh;font-size:20px">Send from inside</button></form></body></html>`);
+extraPages.set('/frame-plain.html', `<!doctype html><html><body style="margin:0">
+<button style="width:100vw;height:100vh" onclick="this.textContent='pressed inside'">Plain inside</button></body></html>`);
+extraPages.set('/frames-aimed.html', `<!doctype html><html><head><meta charset="utf-8"><title>frames aimed</title></head><body>
+<iframe id="fsub" src="/frame-button.html" width="300" height="80"></iframe>
+<iframe id="fed" srcdoc="<body contenteditable='true' style='margin:0;min-height:70px'></body>" width="300" height="80"></iframe>
+<iframe id="fsubx" src="${crossBase}frame-button.html" width="300" height="80"></iframe>
+<iframe id="fplainx" src="${crossBase}frame-plain.html" width="300" height="80"></iframe>
+</body></html>`);
+await call('pi_navigate', { url: base + 'frames-aimed.html' });
+await new Promise((res) => setTimeout(res, 800));
+r = await call('pi_click', { selector: '#fsub' });
+check('a press aimed at a frame of the same origin whose point holds a submit: refused', r.isError && r.raw.refused === 'submit', r.text);
+r = await call('pi_type', { selector: '#fed', text: 'hello', trusted: true });
+const edited = await call('pi_eval', { code: "document.getElementById('fed').contentDocument.body.textContent", world: 'main', confirm: true });
+check('typing into an editor inside a frame still works', !r.isError && edited.raw.value === 'hello',
+  JSON.stringify({ type: r.text.slice(0, 100), body: edited.raw.value }));
+r = await call('pi_click', { selector: '#fsubx' });
+check('a press aimed at a frame of another origin whose point holds a submit: refused', r.isError && r.raw.refused === 'submit', r.text);
+const plainPress = await call('pi_click', { selector: '#fplainx' });
+await new Promise((res) => setTimeout(res, 400));
+const plainText = await call('pi_text', { frames: true, limit: 2000 });
+check('a press aimed at a frame of another origin whose point holds a plain button is made',
+  !plainPress.isError && /pressed inside/.test(plainText.raw.text || ''), JSON.stringify({ press: plainPress.text.slice(0, 120) }));
+// ---- end a press aimed at a frame ----
+
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
 // the click is followed by a navigation that is asynchronous: waiting a fixed 500 ms made
 // this assertion fail about one run in two, so the test now waits for the url it clicked to

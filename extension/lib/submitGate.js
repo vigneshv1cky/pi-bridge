@@ -21,6 +21,10 @@
 //   frames: true       a frame counts against the press, as it does under a coordinate
 //   unique: true       with click, press only when exactly one element matched
 //   enabledOnly: true  with click, leave a disabled element unpressed
+//   enter: true        with by: 'point', follow the point into a frame: one this document can
+//                      read is entered, one from another origin is named by its path for the
+//                      extension to ask; a coordinate press leaves it unset and stays on the frame
+//   path: [i, ...]     with by: 'point', answer only in the frame at this path from the top
 export function submitProbe(spec) {
   const s = spec || {};
   const self = this;
@@ -85,16 +89,71 @@ export function submitProbe(spec) {
   };
   let el = null;
   let matched = 0;
+  let entered = 0;
+  let framePath = null;
+  let framePoint = null;
   if (s.by === 'node') {
     el = self || null;
     matched = el ? 1 : 0;
   } else if (s.by === 'point') {
-    el = document.elementFromPoint(s.x, s.y);
+    // asked in every frame on behalf of one: only the frame at the end of the path answers, and a
+    // frame works out its own path from the top, since no frame can see where another one sits
+    if (Array.isArray(s.path)) {
+      const own = [];
+      try {
+        for (let w = window; w !== w.top; w = w.parent) {
+          const p = w.parent;
+          let i = 0;
+          while (i < p.length && p[i] !== w) i++;
+          if (i >= p.length) return { elsewhere: true };
+          own.unshift(i);
+        }
+      } catch { return { elsewhere: true }; }
+      if (own.join('.') !== s.path.join('.')) return { elsewhere: true };
+    }
     // a point inside an open shadow root answers with its host; the point is followed inward
-    while (el && el.shadowRoot) {
-      const inner = el.shadowRoot.elementFromPoint(s.x, s.y);
-      if (!inner || inner === el) break;
-      el = inner;
+    const deepest = (doc, px, py) => {
+      let e = doc.elementFromPoint(px, py);
+      while (e && e.shadowRoot) {
+        const inner = e.shadowRoot.elementFromPoint(px, py);
+        if (!inner || inner === e) break;
+        e = inner;
+      }
+      return e;
+    };
+    // where a frame's own viewport starts, and which of its parent's frames it is; a frame drawn
+    // with a transform does not map a point by subtraction, so it is not entered
+    const entry = (f, px, py) => {
+      const owner = f.ownerDocument.defaultView;
+      if (!owner || !f.contentWindow) return null;
+      const r = f.getBoundingClientRect();
+      const cs = owner.getComputedStyle(f);
+      if ((cs.transform && cs.transform !== 'none') || Math.abs(r.width - f.offsetWidth) > 1 || Math.abs(r.height - f.offsetHeight) > 1) return null;
+      let index = -1;
+      for (let i = 0; i < owner.length; i++) if (owner[i] === f.contentWindow) { index = i; break; }
+      if (index < 0) return null;
+      return { index, x: px - (r.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0)),
+               y: py - (r.top + f.clientTop + (parseFloat(cs.paddingTop) || 0)) };
+    };
+    let x = s.x;
+    let y = s.y;
+    el = deepest(document, x, y);
+    // with enter, a frame this document can read is entered, the point carried into its coordinates
+    // and asked again there, and a frame from another origin is left for the extension to ask, with
+    // the path to it and the point in its own coordinates. Only a press aimed at an element enters:
+    // a coordinate press that lands on a frame stays on the frame element, and is refused
+    const path = [];
+    for (let depth = 0; s.enter === true && depth < 4 && el && /^(IFRAME|FRAME)$/.test(el.tagName); depth++) {
+      const at = entry(el, x, y);
+      if (!at) break;
+      let inner = null;
+      try { inner = el.contentDocument; } catch { inner = null; }
+      path.push(at.index);
+      if (!inner) { framePath = path.slice(); framePoint = { x: at.x, y: at.y }; break; }
+      x = at.x;
+      y = at.y;
+      el = deepest(inner, x, y);
+      entered++;
     }
     matched = el ? 1 : 0;
   } else if (s.by === 'selector') {
@@ -114,14 +173,17 @@ export function submitProbe(spec) {
     matched = el ? 1 : 0;
   }
   const out = { ...judge(el), matched };
+  if (entered) out.entered = entered;
+  if (framePath) { out.framePath = framePath; out.framePoint = framePoint; }
   // which frame holds the caret is told by the document that has focus
   if (s.by === 'focus') out.hasFocus = document.hasFocus();
   if (s.by === 'point' && s.selector) {
     // the element the caller aimed at is judged too, so a point that answers with something
-    // else, or with nothing, cannot turn a submit into a plain press
+    // else, or with nothing, cannot turn a submit into a plain press; a frame the point went into
+    // has been judged by what the point reaches inside it
     const aimed = judge(document.querySelector(s.selector));
     if (aimed.submits) { out.submits = true; out.label = aimed.label || out.label; }
-    if (aimed.inFrame) out.inFrame = true;
+    if (aimed.inFrame && !entered) out.inFrame = true;
     if (aimed.inForm) out.inForm = true;
   }
   if (!s.click) return out;
@@ -145,12 +207,32 @@ export function heldFocus(results) {
   return held.length === 1 ? held[0] : null;
 }
 
+// A press that lands on a frame from another origin is followed into it. The page cannot see past
+// the frame element, but the frame can be asked itself: the frame at the end of the path says what
+// the point holds, in its own coordinates, as many frames deep as the press goes, up to a limit.
+// An answer that cannot be had is no answer, and a probe that names no path, because its frame
+// could not be mapped, comes back as it was, still on the frame. Until 2026-12-11 a press aimed at
+// a frame by selector, label or role and name was sent into it unseen.
+export async function insideFrames(probe, ask, { depth = 4 } = {}) {
+  let p = probe;
+  let path = [];
+  for (let i = 0; p && p.inFrame && Array.isArray(p.framePath) && p.framePoint; i++) {
+    if (i >= depth) return null;
+    path = path.concat(p.framePath);
+    const answer = await Promise.resolve().then(() => ask(path, p.framePoint)).catch(() => null);
+    if (!answer || typeof answer !== 'object' || typeof answer.submits !== 'boolean') return null;
+    p = { ...answer, path };
+  }
+  return p;
+}
+
 const FIX = 'call again with confirm: true';
 
 // A check that did not answer is not a "no": the press is refused unless the caller holds a yes.
-// A frame counts only where the press is a coordinate (frames: true), as it always did: a press
-// aimed at an element by selector, label or role and name clicked into a frame before 2026-12-10,
-// and refusing it there broke iframe editors without anything having been asked for.
+// With frames: true a press that still ends on a frame is refused too, because nothing saw what it
+// reaches. A coordinate press is never followed into a frame; a press aimed at an element is, by
+// the page for a frame of its own origin and by insideFrames for any other, so only a frame that
+// neither could see into is left. Refusing every frame broke iframe editors on 2026-12-10.
 export function submitRefusal(probe, what, { frames = false } = {}) {
   if (!probe || typeof probe !== 'object' || typeof probe.submits !== 'boolean') {
     return { refused: 'submit', unverified: true, what: what || '',

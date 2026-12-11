@@ -1,7 +1,7 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
 import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal } from './lib/tabRecord.js';
-import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus } from './lib/submitGate.js';
+import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames } from './lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from './lib/savedGroups.js';
 import { deadAttachment } from './lib/attachment.js';
 import { copyVerdict } from './lib/clipboard.js';
@@ -821,16 +821,28 @@ async function trustedClick(tabId, rect) {
   }, { retry: false });
 }
 
+// the frame at the end of a path from the top answers for a point in its own coordinates; every
+// frame is asked and only that one replies, so two answers, or none, are no answer
+async function askFrame(tabId, path, point) {
+  const all = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: submitProbe,
+    args: [{ by: 'point', x: point.x, y: point.y, path, enter: true }] }).catch(() => null);
+  const mine = (all || []).map((r) => r && r.result).filter((r) => r && !r.elsewhere && typeof r.submits === 'boolean');
+  return mine.length === 1 ? mine[0] : null;
+}
+
 // The one way a trusted click is sent for a caller without a yes: the page is first asked what a
 // press at the centre of the box would activate, and the press is refused when that submits a
-// form, lands on a frame, or cannot be found out. With a selector, the element it names is
-// judged as well as the point.
+// form or cannot be found out. With a selector, the element it names is judged as well as the
+// point. A press that lands on a frame is judged by what it reaches inside: the page looks into a
+// frame of its own origin, a frame from another origin is asked itself, and a press that still
+// ends on a frame, which nothing could see into, needs the yes (2026-12-11).
 async function pressAt(tabId, rect, { confirm = false, selector, what } = {}) {
   if (confirm !== true) {
     const x = Math.round(rect.x + rect.width / 2);
     const y = Math.round(rect.y + rect.height / 2);
-    const probe = await run(tabId, submitProbe, [{ by: 'point', x, y, selector }]).catch(() => null);
-    const no = submitRefusal(probe, what);
+    const top = await run(tabId, submitProbe, [{ by: 'point', x, y, selector, enter: true }]).catch(() => null);
+    const probe = await insideFrames(top, (path, point) => askFrame(tabId, path, point));
+    const no = submitRefusal(probe, what, { frames: true });
     if (no) return no;
   }
   return trustedClick(tabId, rect);
