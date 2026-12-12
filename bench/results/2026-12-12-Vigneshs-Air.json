@@ -1,0 +1,223 @@
+{
+  "date": "2026-12-12",
+  "host": "Vigneshs-Air",
+  "platform": "darwin arm64",
+  "node": "v24.22.1",
+  "startedAt": "2026-12-12T18:45:59.171Z",
+  "finishedAt": "2026-12-12T18:46:03.248Z",
+  "protocol": {
+    "warmups": 2,
+    "samples": 9,
+    "statistic": "median",
+    "unit": "ms",
+    "page": "http://127.0.0.1:55367/"
+  },
+  "bridge": {
+    "build": "8c559cc",
+    "onDisk": "8c559cc",
+    "staleBuild": false,
+    "extensionVersion": "0.4.0"
+  },
+  "timings": [
+    {
+      "id": 1,
+      "row": "Read page text",
+      "tool": "pi_text",
+      "samplesMs": [
+        1.5,
+        1.3,
+        1.6,
+        3,
+        1.5,
+        1,
+        1.4,
+        0.9,
+        0.9
+      ],
+      "medianMs": 1.4,
+      "minMs": 0.9,
+      "maxMs": 3
+    },
+    {
+      "id": 2,
+      "row": "Evaluate one expression in the isolated world",
+      "tool": "pi_eval",
+      "samplesMs": [
+        2.1,
+        4.8,
+        1.7,
+        1.5,
+        2.1,
+        2,
+        1.1,
+        1.1,
+        1.4
+      ],
+      "medianMs": 1.7,
+      "minMs": 1.1,
+      "maxMs": 4.8
+    },
+    {
+      "id": 3,
+      "row": "Click an ordinary link by CSS selector",
+      "tool": "pi_click",
+      "samplesMs": [
+        13.6,
+        14.2,
+        14.9,
+        13,
+        13.8,
+        13.6,
+        13.9,
+        14.4,
+        13.4
+      ],
+      "medianMs": 13.8,
+      "minMs": 13,
+      "maxMs": 14.9
+    },
+    {
+      "id": 4,
+      "row": "Click a link by its visible label",
+      "tool": "pi_click",
+      "samplesMs": [
+        13.5,
+        13.6,
+        14.4,
+        12.8,
+        14.4,
+        12.9,
+        12.6,
+        14.2,
+        12.3
+      ],
+      "medianMs": 13.5,
+      "minMs": 12.3,
+      "maxMs": 14.4
+    },
+    {
+      "id": 5,
+      "row": "Type five characters into the focused field",
+      "tool": "pi_type",
+      "samplesMs": [
+        2.4,
+        1.8,
+        1.5,
+        1.4,
+        1.5,
+        2.1,
+        1.6,
+        1.5,
+        1.2
+      ],
+      "medianMs": 1.5,
+      "minMs": 1.2,
+      "maxMs": 2.4
+    },
+    {
+      "id": 6,
+      "row": "Screenshot the viewport (JPEG)",
+      "tool": "pi_screenshot",
+      "samplesMs": [
+        49,
+        49.6,
+        49.7,
+        48.8,
+        50,
+        50.4,
+        50,
+        51,
+        51.3
+      ],
+      "medianMs": 50,
+      "minMs": 48.8,
+      "maxMs": 51.3,
+      "note": "Captured directly through the debugger since 2026-12-11 (no two-captures-per-second cap); this run's samples are 49, 49.6, 49.7, 48.8, 50, 50.4, 50, 51, 51.3 ms."
+    },
+    {
+      "id": 7,
+      "row": "Look: screenshot plus element mapping",
+      "tool": "pi_look",
+      "samplesMs": [
+        47.5,
+        51,
+        49.4,
+        49.5,
+        51.9,
+        49.9,
+        48.6,
+        68.4,
+        66.4
+      ],
+      "medianMs": 49.9,
+      "minMs": 47.5,
+      "maxMs": 68.4
+    },
+    {
+      "id": 8,
+      "row": "Bulk read four local pages",
+      "tool": "pi_read_many",
+      "samplesMs": [
+        133.7,
+        133.2,
+        140.9,
+        134.4,
+        139.4,
+        137.2,
+        137.6,
+        135,
+        137.4
+      ],
+      "medianMs": 137.2,
+      "minMs": 133.2,
+      "maxMs": 140.9
+    },
+    {
+      "id": 9,
+      "row": "Navigate to a local page and wait for load",
+      "tool": "pi_navigate",
+      "samplesMs": [
+        42,
+        42.2,
+        39.1,
+        42.2,
+        40,
+        40.4,
+        37.9,
+        38.7,
+        39.6
+      ],
+      "medianMs": 40,
+      "minMs": 37.9,
+      "maxMs": 42.2
+    }
+  ],
+  "correctness": [
+    {
+      "id": 10,
+      "check": "Covered click is refused and names the cover",
+      "pass": true,
+      "detail": "refused=intercepted, landedOn=\"div Bench overlay blocks this link\""
+    },
+    {
+      "id": 11,
+      "check": "Close of a tab outside the record is refused",
+      "pass": true,
+      "detail": "fabricated id 2147483000 refused with not-mine"
+    },
+    {
+      "id": 12,
+      "check": "Focus invariant: no window gains focus, Pi's own least of all",
+      "pass": true,
+      "detail": "Pi window 1806030394; focused before [], after []; newly focused []"
+    }
+  ],
+  "focus": {
+    "piWindowBefore": null,
+    "piWindowAfter": 1806030394,
+    "focusedBefore": [],
+    "focusedAfter": [],
+    "newlyFocused": [],
+    "pass": true
+  }
+}

@@ -4,7 +4,7 @@ A Chrome extension and an MCP server that let an agent drive a browser in a wind
 
 It exists because headless browsers lack your signed-in sessions, while desktop scripting and remote debugging ports either steal window focus, lose track of tab ownership, or prompt for re-approval each session. A local extension attached through the Chrome DevTools Protocol keeps your sessions intact, stays inside an unfocused window, and enforces ownership and action gates in one place.
 
-**57 tools.** Everything measured below was taken on this machine — the interaction, security and hand-timed latency figures on 2026-12-09, the benchmark on 2026-12-11 — and the sections that record a bug carry the date it was found.
+**57 tools.** Everything measured below was taken on this machine — the interaction, security and hand-timed latency figures on 2026-12-09, the benchmark on 2026-12-12 — and the sections that record a bug carry the date it was found.
 
 ## How it fits together
 
@@ -73,7 +73,7 @@ _Rows are abridged to their first 150 characters and can stop mid-word; the full
 | `pi_reset` | Close every tab and window this session opened, including windows left behind by earlier runs. Use it when the tab strip is full of empty Pi groups. E |
 | `pi_extract` | Ask the page for fields instead of a blob: give one container selector and a selector per field, get rows back. A field starting with @ reads an attri |
 | `pi_wait_for` | Wait until a selector exists or a phrase appears in the page, for content that arrives after load. |
-| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Four local pages in 135.2 ms (2026-12-11 benchmark). Each page i |
+| `pi_read_many` | Open several URLs at once, each in its own inactive tab, and return the text of each. Four local pages in 137.2 ms (2026-12-12 benchmark). Each page i |
 | `pi_record_start` | Start recording the page Pi has open. Every frame the compositor paints is written to disk with the time it was painted, which is what makes a frame c |
 | `pi_record_stop` | Stop recording, then assemble an H.264 video at a constant 60 fps from the frame timestamps. Returns the frame count, the folder, the longest gap betw |
 | `pi_frame` | Return one recorded frame as an image, by index, by last, or by a moment in milliseconds from the start (at: "840ms"). For looking at what actually ha |
@@ -302,13 +302,13 @@ The list of tabs the bridge opened is mirrored to **durable** storage, not sessi
 | Click by selector | 5.4 ms |
 | Same URL already open | not measured |
 | New local URL | 35–125 ms (the page's own load) |
-| Four pages at once | 135.2 ms |
+| Four pages at once | 137.2 ms |
 | Pointer move or click | 16 ms — the renderer acknowledges on the next frame |
 | Sweep of three widths | 1.2 s |
 | Watch a page, load and settle | 481 ms |
 | Record two seconds, then stop | 2.0 s total, stop 3 ms |
 
-The four-page figure comes from the committed run below: 135.2 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-11. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-11. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
+The four-page figure comes from the committed run below: 137.2 ms is the median of *Bulk read four local pages*, one `pi_read_many` call for four loopback pages, measured 2026-12-12. Every other figure here, and the sentence after this paragraph, is a hand measurement from 2026-12-09 that no committed run reproduces, so this table is 2026-12-09 apart from that one row, while the benchmark table below is 2026-12-12. The reuse shortcut has no number at all: the bench gives every navigation a distinct query string, so an already-open URL is never requested twice and the shortcut is never timed.
 
 The hidden-node walk and injection scan cost 0.5 ms on an ordinary page, and the stricter walk of 2026-12-11 moved the bench's page-text read from 1.1 to 1.2 ms. On large pages, measured 2026-12-11 with listing cards whose text sits eight to ten levels deep, the walk grows with the number of elements holding text: 10.2 ms at 1,000, 45.1 ms at 5,000 and 200.1 ms at 20,000, against 2.1, 6.8 and 13.8 ms for the browser's plain text, which the page-text tool's fast path returns. The earlier figure of about 5 ms for a large page predates the stricter walk. Watching and recording cost nothing measurable on the request path.
 
@@ -327,20 +327,20 @@ Nine runs per row after two warm-ups, median reported, all samples kept:
 
 | Row | Median (ms) | Min | Max |
 |---|---:|---:|---:|
-| Read page text | 1.3 | 0.9 | 2.9 |
-| Evaluate one expression in the isolated world | 1.7 | 1.1 | 4.7 |
-| Click an ordinary link by selector | 13.1 | 11.3 | 15.4 |
-| Click a link by its visible label | 14.1 | 11.1 | 16.3 |
-| Type five characters into the focused field | 2.0 | 1.7 | 2.6 |
-| Screenshot the viewport (JPEG) | 49.5 | 48.2 | 55.8 |
-| Look: screenshot plus element mapping | 51.8 | 47.1 | 84.4 |
-| Bulk read four local pages | 135.2 | 134.1 | 137.4 |
-| Navigate and wait for load | 40.8 | 38.0 | 43.7 |
+| Read page text | 1.4 | 0.9 | 3.0 |
+| Evaluate one expression in the isolated world | 1.7 | 1.1 | 4.8 |
+| Click an ordinary link by selector | 13.8 | 13.0 | 14.9 |
+| Click a link by its visible label | 13.5 | 12.3 | 14.4 |
+| Type five characters into the focused field | 1.5 | 1.2 | 2.4 |
+| Screenshot the viewport (JPEG) | 50.0 | 48.8 | 51.3 |
+| Look: screenshot plus element mapping | 49.9 | 47.5 | 68.4 |
+| Bulk read four local pages | 137.2 | 133.2 | 140.9 |
+| Navigate and wait for load | 40.0 | 37.9 | 42.2 |
 
-Measured 2026-12-11 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `a982a4b` (version 0.4.0), after input began waiting once per document for a background tab's first paint,
+Measured 2026-12-12 on an Apple M5 MacBook Air, macOS, Node 24, against extension build `8c559cc` (version 0.4.0), after the debugger began to be released when a tab is idle,
 and a loopback page served by the bench itself; the numbers include the browser round trip. Screenshots are
 taken through the debugger since 2026-12-11, so the browser's two-captures-per-second limit no
-longer applies: the row's maximum fell from 1323.3 ms to 55.8 ms (49.5 ms median on 0.4.0,
+longer applies: the row's maximum fell from 1323.3 ms to 51.3 ms (50.0 ms median on this run,
 against 43.8 ms before).
 
 Three rows are pass or fail rather than milliseconds: a covered click is refused and names the

@@ -303,7 +303,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {
       selector: { type: 'string' }, text: { type: 'string' },
       timeout: { type: 'number' }, tabId: { type: 'number' } } } },
-  { name: 'pi_read_many', description: 'Open several URLs at once, each in its own inactive tab, and return the text of each. Four local pages in 135.2 ms (2026-12-11 benchmark). Each page is read as pi_text reads one: fenced, with hidden text kept apart and instructions aimed at an agent flagged.',
+  { name: 'pi_read_many', description: 'Open several URLs at once, each in its own inactive tab, and return the text of each. Four local pages in 137.2 ms (2026-12-12 benchmark). Each page is read as pi_text reads one: fenced, with hidden text kept apart and instructions aimed at an agent flagged.',
     inputSchema: { type: 'object', properties: {
       urls: { type: 'array', items: { type: 'string' } },
       wait: { type: 'string', enum: ['loading', 'interactive', 'complete'] },
