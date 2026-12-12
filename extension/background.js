@@ -302,7 +302,7 @@ async function tabFor(url, allowLocal, session = DEFAULT_SESSION) {
   const blank = mine.find(t => t.id && opened.has(t.id) && sessionOf(t.id) === session && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
   if (blank) { navFrom.set(blank.id, blank.url || 'about:blank'); await chrome.tabs.update(blank.id, { url }); return blank.id; }
   const idle = await idleTab(session);
-  if (idle) { navFrom.set(idle.id, idle.url || ''); await chrome.tabs.update(idle.id, { url }); return idle.id; }
+  if (idle) { navFrom.set(idle.id, idle.url || ''); await attachForPrompts(idle.id); await chrome.tabs.update(idle.id, { url }); return idle.id; }
   const made = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
   navFrom.set(made.id, 'about:blank');
   markOpened(made.id, session);
@@ -895,15 +895,21 @@ async function ensureAttached(tabId) {
   return true;
 }
 
-// A tab that shows a "leave site?" prompt cannot close while nothing answers it. The dialog handler
-// answers it, but only on an attached tab, and a reload or a restart of the worker drops every
-// attachment: closing such a tab then hung for 45 s with "timeout waiting for the extension" and left
-// it open (measured after a real reload, 2026-12-12). So a tab of Pi's is attached before it is
-// removed. A tab that is not Pi's is never attached for this: the handler accepts a leave-site
-// prompt, and on the owner's tab that prompt is what protects his unsaved work. A tab that cannot be
-// attached is removed as before.
-async function removeTab(id) {
+// A tab that shows a "leave site?" prompt can neither close nor navigate while nothing answers it.
+// The dialog handler answers it, but only on an attached tab, and a reload or a restart of the worker
+// drops every attachment: closing such a tab, and loading a page into it, each hung for 45 s with
+// "timeout waiting for the extension" (measured after a real reload, 2026-12-12). A reload also
+// clears the memory of which tab was used last, so every recorded tab then counts as idle and the
+// next page load may be put into one. So a tab of Pi's is attached before it is closed or navigated.
+// A tab that is not Pi's is never attached for this: the handler accepts a leave-site prompt, and on
+// the owner's tab that prompt is what protects his unsaved work. A tab that cannot be attached is
+// treated as before.
+async function attachForPrompts(id) {
   if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => false);
+}
+
+async function removeTab(id) {
+  await attachForPrompts(id);
   return chrome.tabs.remove(id);
 }
 
@@ -2330,6 +2336,7 @@ async function handle(cmd) {
       // session that owns the watch: another session's page load went into it until 2026-12-11, and
       // a measurement run loaded its test pages into the tab AlphaDesk was watching
       if (watched && opened.has(watched.tabId) && watchIsTheirs(cmd.piSession)) {
+        await attachForPrompts(watched.tabId);
         await chrome.tabs.update(watched.tabId, { url: cmd.url }).catch(() => undefined);
         const untilW = Date.now() + (cmd.timeout || 15000);
         let stateW = 'timeout';
