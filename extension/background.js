@@ -178,7 +178,7 @@ async function sweep(keep, session) {
   const doomedList = [...doomed];
   if (doomedList.length) await chrome.tabs.ungroup(doomedList).catch(() => undefined);
   for (const id of doomedList) {
-    const gone = await chrome.tabs.remove(id).then(() => true).catch(() => false);
+    const gone = await removeTab(id).then(() => true).catch(() => false);
     if (gone) { unmarkOpened(id); closed++; }
   }
   // windows that held only those tabs are now blank: remove them if they are not the keeper
@@ -893,6 +893,18 @@ async function ensureAttached(tabId) {
   // The claim goes first, or the next call skips the attach and fails in the same place
   try { await probe(); } catch { dropClaim(tabId); return false; }
   return true;
+}
+
+// A tab that shows a "leave site?" prompt cannot close while nothing answers it. The dialog handler
+// answers it, but only on an attached tab, and a reload or a restart of the worker drops every
+// attachment: closing such a tab then hung for 45 s with "timeout waiting for the extension" and left
+// it open (measured after a real reload, 2026-12-12). So a tab of Pi's is attached before it is
+// removed. A tab that is not Pi's is never attached for this: the handler accepts a leave-site
+// prompt, and on the owner's tab that prompt is what protects his unsaved work. A tab that cannot be
+// attached is removed as before.
+async function removeTab(id) {
+  if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => false);
+  return chrome.tabs.remove(id);
 }
 
 // An attachment can die on its own — a reload, a crash, the owner opening devtools — and
@@ -2050,7 +2062,7 @@ async function handle(cmd) {
       await chrome.tabs.ungroup(ids).catch(() => undefined);
       let gone = 0;
       for (const id of ids) {
-        const ok = await chrome.tabs.remove(id).then(() => true).catch(() => false);
+        const ok = await removeTab(id).then(() => true).catch(() => false);
         if (ok) { unmarkOpened(id); gone++; }
       }
       const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
@@ -2079,7 +2091,7 @@ async function handle(cmd) {
         await chrome.tabs.ungroup(ids).catch(() => undefined);
         let gone = 0;
         for (const tid of ids) {
-          const ok = await chrome.tabs.remove(tid).then(() => true).catch(() => false);
+          const ok = await removeTab(tid).then(() => true).catch(() => false);
           if (ok) { unmarkOpened(tid); gone++; }
         }
         const left = await chrome.tabs.query({ windowId: w.id }).catch(() => []);
@@ -2105,7 +2117,7 @@ async function handle(cmd) {
         // the rule close-all keeps: a tab that refused to close stays in the record, and is reported
         ({ refused } = await resetTabs([...opened].filter(ofScope), {
           ungroup: async (list) => { await chrome.tabs.ungroup(list).catch(() => undefined); await new Promise((r) => setTimeout(r, 200)); },
-          remove: (id) => chrome.tabs.remove(id), unmark: (id) => unmarkOpened(id) }));
+          remove: (id) => removeTab(id), unmark: (id) => unmarkOpened(id) }));
         // the keeper tab closeAll left behind is ours too, and it sits in this window on
         // purpose: counted as a tab of someone else's, it keeps its window alive forever
         if (typeof keeperTabId === 'number') {
@@ -3077,7 +3089,7 @@ async function handle(cmd) {
       // the record check, the force-and-confirm override and the refused-close rule are in
       // lib/tabRecord.js, where they are tested
       const reply = await closeOneTab(cmd.tabId, { opened, force: cmd.force, confirm: cmd.confirm,
-        ungroup: (id) => chrome.tabs.ungroup([id]), remove: (id) => chrome.tabs.remove(id), unmark: (id) => unmarkOpened(id) });
+        ungroup: (id) => chrome.tabs.ungroup([id]), remove: (id) => removeTab(id), unmark: (id) => unmarkOpened(id) });
       // a window the close left empty goes too
       if (reply.closed !== undefined && agentWindow !== undefined && opened.size === 0) {
         const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
@@ -3150,7 +3162,7 @@ async function handle(cmd) {
       // a tab that refuses to close stays in the record: clearing the set wholesale made the
       // survivors unprovable, and a window of them unclosable by any tool
       const { refused } = await closeTabs(closing, {
-        remove: (id) => chrome.tabs.remove(id),
+        remove: (id) => removeTab(id),
         unmark: (id) => unmarkOpened(id),
       });
       // the group is gone by now, so removing the window cannot make Chrome save one; this is

@@ -1013,6 +1013,32 @@ check('a tab activated in Pi\'s window is recorded with the bridge command that 
 await call('pi_unwatch');
 // ---- end what moved Pi's window is recorded ----
 
+// ---- a tab with a leave-site prompt still closes when no debugger is attached ----
+// the prompt is answered by the debugger's dialog handler, which only an attached tab has; a reload
+// or restart of the extension drops every attachment, and closing such a tab then hung for 45 s and
+// left it open (measured after a real reload, 2026-12-12). Here the attachment is released the same
+// way a reload leaves it, by a watch that is started and stopped on the tab
+extraPages.set('/leave-prompt.html', `<!doctype html><html><head><title>leave prompt</title></head><body><button id="b" style="padding:12px">gesture</button><script>
+window.addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'leave?'; });
+</script></body></html>`);
+// a tab that has had a real click, so the page has a user gesture and Chrome will prompt, with no debugger on it
+const promptTab = async (label) => {
+  const id = (await call('pi_navigate', { url: base + 'leave-prompt.html?' + label, wait: 'complete' })).raw.tabId;
+  await call('pi_click', { selector: '#b', tabId: id });
+  const w = await call('pi_watch', { tabId: id });
+  await call('pi_unwatch');
+  return { id, released: !w.isError && w.raw.ok !== false && w.raw.watching === true };
+};
+const promptOne = await promptTab('close-one');
+const closeStart = Date.now();
+const closeOne = await call('pi_close', { tabId: promptOne.id });
+const closeMs = Date.now() - closeStart;
+const stillOpen = ((await call('pi_tabs', {})).raw.tabs || []).some((x) => x.id === promptOne.id);
+check('a tab showing a leave-site prompt closes promptly although no debugger is attached to it',
+  promptOne.released && !closeOne.isError && !stillOpen && closeMs < 15000,
+  JSON.stringify({ released: promptOne.released, ms: closeMs, reply: closeOne.text.slice(0, 100), stillOpen }));
+// ---- end a tab with a leave-site prompt still closes when no debugger is attached ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)
@@ -1135,8 +1161,16 @@ const dup = await call('pi_record_start', { label: 'dup2' });
 check('starting a recording twice reports the refusal', dup.isError, dup.text);
 await call('pi_record_stop', {});
 
-// the suite opens its own tabs, so it closes them: a test run must not leave a window
+// the suite opens its own tabs, so it closes them: a test run must not leave a window. Two of them
+// show a leave-site prompt and have no debugger on them, as after a reload, and close-all must close those too
+const promptA = await promptTab('tidy-a');
+const promptB = await promptTab('tidy-b');
+const tidyStart = Date.now();
 const tidy = await call('pi_close_all');
+const tidyMs = Date.now() - tidyStart;
+check('close-all closes tabs that show a leave-site prompt although no debugger is attached to them',
+  promptA.released && promptB.released && !tidy.isError && (tidy.raw.refused || []).length === 0 && tidyMs < 20000,
+  JSON.stringify({ released: [promptA.released, promptB.released], ms: tidyMs, reply: tidy.text.slice(0, 120) }));
 check('a clean close all is not an error', !tidy.isError && (tidy.raw.refused || []).length === 0, tidy.text.slice(0, 80));
 const left = await call('pi_inventory');
 const tabsAfter = (await call('pi_tabs')).raw.tabs || [];
