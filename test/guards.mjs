@@ -34,6 +34,12 @@ async function call(name, args = {}, session = GUARD_SESSION) {
   return { raw: body, text: c.text || '', isError: !!json.isError, type: c.type, data: c.data || '' };
 }
 
+// what a failing check needs to explain itself: every session's tabs, which is active, and where
+async function tabsNow() {
+  const r = await call('pi_tabs', { all: true });
+  return ((r.raw && r.raw.tabs) || []).map((x) => ({ id: x.id, url: String(x.url).replace(/^https?:\/\/[^/]+/, '').slice(0, 44), active: x.active, s: String(x.session).slice(-16) }));
+}
+
 function check(name, ok, detail) {
   results.push({ name, ok, detail });
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`);
@@ -754,9 +760,10 @@ const frontBefore = await frontNow();
 const [imgA, imgB] = await Promise.all([call('pi_screenshot', { tabId: shotA }), call('pi_screenshot', { tabId: shotB }, OTHER)]);
 const frontAfter = await frontNow();
 const urlOf = (x) => String(x.data || '');
+const frontOk = frontBefore !== undefined && frontAfter === frontBefore && urlOf(imgA).length > 10000 && urlOf(imgB).length > 10000 && urlOf(imgA) !== urlOf(imgB);
 check('two sessions\' screenshots at once are each their own page, and the visible tab stays where it was',
-  frontBefore !== undefined && frontAfter === frontBefore && urlOf(imgA).length > 10000 && urlOf(imgB).length > 10000 && urlOf(imgA) !== urlOf(imgB),
-  JSON.stringify({ frontBefore, frontAfter, shotA, shotB, a: urlOf(imgA).length, b: urlOf(imgB).length, aErr: imgA.isError ? imgA.text.slice(0, 80) : undefined }));
+  frontOk, JSON.stringify({ frontBefore, frontAfter: frontAfter === undefined ? 'none active' : frontAfter, shotA, shotB, a: urlOf(imgA).length, b: urlOf(imgB).length,
+    aErr: imgA.isError ? imgA.text.slice(0, 80) : undefined, tabs: frontOk ? undefined : await tabsNow() }));
 const otherClose = await call('pi_close_all', {}, OTHER);
 const otherLeft = ((await call('pi_tabs', {}, OTHER)).raw.tabs || []).length;
 check('the other session\'s own close-all removes its tab', !otherClose.isError && otherLeft === 0, otherClose.text.slice(0, 160));
@@ -774,12 +781,14 @@ try {
   extraPages.set('/link-to-blocked.html', `<!doctype html><html><body><a id="away" href="http://blocked.localhost${portPart}thanks.html" style="display:inline-block;padding:12px">away</a></body></html>`);
   r = await call('pi_navigate', { url: 'http://blocked.localhost' + portPart + 'thanks.html' });
   check('opening a blocked site is refused', r.isError && r.raw.refused === 'site' && r.raw.rule === 'block', r.text.slice(0, 160));
-  await call('pi_navigate', { url: base + 'link-to-blocked.html' });
+  const linkNav = await call('pi_navigate', { url: base + 'link-to-blocked.html' });
   await new Promise((res) => setTimeout(res, 300));
-  await call('pi_click', { selector: '#away' });
+  const linkClick = await call('pi_click', { selector: '#away' });
   await new Promise((res) => setTimeout(res, 800));
   r = await call('pi_text');
-  check('a page a link led onto a blocked site is not read', r.isError && r.raw.refused === 'site' && r.raw.rule === 'block', r.text.slice(0, 160));
+  const linkTabs = r.isError && r.raw.refused === 'site' ? [] : ((await call('pi_tabs', { all: true })).raw.tabs || []).map((x) => ({ id: x.id, url: String(x.url).slice(0, 60), active: x.active, session: x.session }));
+  check('a page a link led onto a blocked site is not read', r.isError && r.raw.refused === 'site' && r.raw.rule === 'block',
+    JSON.stringify({ text: r.text.slice(0, 60), nav: linkNav.text.slice(0, 120), click: linkClick.text.slice(0, 140), tabs: linkTabs }));
   r = await call('pi_navigate', { url: 'http://ask.localhost' + portPart + 'inner.html?ask=1' });
   await new Promise((res) => setTimeout(res, 300));
   const askRead = await call('pi_text');
@@ -1020,7 +1029,7 @@ await call('pi_unwatch');
 
 // a token response read back through the watcher: the network reply and the HAR export both
 // scrub it, the shaped value and the opaque refresh token alike, and keep the ordinary field
-await call('pi_watch', { url: base + 'token.html', settle: 800 });
+const tokenWatch = await call('pi_watch', { url: base + 'token.html', settle: 800 });
 const net = await call('pi_network', { withBodies: true, filter: 'api/token' });
 const tokenRow = ((net.raw && net.raw.rows) || []).find((x) => x.type === 'response' && x.body);
 const rowBody = tokenRow ? String(tokenRow.body) : '';
@@ -1028,8 +1037,18 @@ const harAll = await call('pi_har', {});
 const harEntry = ((harAll.raw && harAll.raw.har && harAll.raw.har.log.entries) || []).find((e) => /api\/token/.test(e.request.url));
 const harBody = harEntry && harEntry.response.content ? String(harEntry.response.content.text || '') : '';
 const scrubbed = (s) => !!s && s.includes('visible-value') && !s.includes('eyJhbGci') && !s.includes('opaque-refresh-7f3a9c2e1b');
+const tokenOk = scrubbed(rowBody) && scrubbed(harBody);
+let tokenWhy = {};
+if (!tokenOk) {
+  const everything = await call('pi_network', { limit: 12 });
+  const title = (await call('pi_eval', { code: 'document.title' })).raw.value;
+  const consoleNow = await call('pi_console', {});
+  tokenWhy = { watch: tokenWatch.text.slice(0, 140), title, seen: everything.raw.seen,
+    rows: ((everything.raw && everything.raw.rows) || []).map((x) => x.type + ' ' + String(x.url || x.error || '').replace(/^https?:\/\/[^/]+/, '').slice(0, 40) + (x.status ? ' ' + x.status : '')),
+    console: consoleNow.text.slice(0, 200), netErr: net.isError ? net.text.slice(0, 120) : undefined };
+}
 check('a token response is scrubbed in network replies and in the HAR, and its ordinary fields kept',
-  scrubbed(rowBody) && scrubbed(harBody), JSON.stringify({ row: rowBody.slice(0, 140), har: harBody.slice(0, 140) }));
+  tokenOk, JSON.stringify({ row: rowBody.slice(0, 140), har: harBody.slice(0, 140), ...tokenWhy }));
 await call('pi_unwatch');
 
 // eval runs in an isolated world by default, and the main world needs a yes. The checks run on
@@ -1042,7 +1061,8 @@ r = await call('pi_eval', { code: 'typeof window.__piGuardProbe' });
 check('eval: isolated world cannot see page globals', r.raw.value === 'undefined', r.text);
 // the variable must exist for that to mean anything: the page defines it, and its own world sees it
 r = await call('pi_eval', { code: 'window.__piGuardProbe', world: 'main', confirm: true });
-check('eval: the page\'s own world sees the variable the isolated one cannot', r.raw.value === 'page-secret', r.text);
+check('eval: the page\'s own world sees the variable the isolated one cannot', r.raw.value === 'page-secret',
+  r.raw.value === 'page-secret' ? r.text : JSON.stringify({ reply: r.text.slice(0, 140), url: (await call('pi_eval', { code: 'location.href + \' | \' + document.readyState + \' | \' + document.title' })).raw.value, tabs: await tabsNow() }));
 r = await call('pi_eval', { code: 'window.__piGuardProbe', world: 'main' });
 check('eval: the main world needs confirm', r.isError && r.raw.refused === 'eval', r.text);
 
@@ -1066,9 +1086,11 @@ const focusAfter = await focusedNow();
 // (2026-12-09, 2026-12-10).
 const state = await call('pi_status');
 const piWindow = (state.raw && state.raw.extension && state.raw.extension.window) || null;
+const piFocused = !(piWindow === null || !focusAfter.includes(piWindow));
+const inv = piFocused ? ((await call('pi_inventory')).raw.windows || []).map((w) => ({ id: w.id, focused: w.focused, tabs: w.tabs, first: String((w.urls || [])[0] || '').slice(0, 50) })) : undefined;
 check('Pi\'s own window never becomes focused during the run',
-  piWindow === null || !focusAfter.includes(piWindow),
-  JSON.stringify({ piWindow, before: focusBefore, after: focusAfter }));
+  !piFocused,
+  JSON.stringify({ piWindow, before: focusBefore, after: focusAfter, at: new Date().toISOString(), windows: inv }));
 
 // a recording whose tab goes away must say so rather than assemble a film of the part
 await call('pi_navigate', { url: base + '?rec=1' });
