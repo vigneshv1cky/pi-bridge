@@ -996,6 +996,23 @@ try {
 }
 // ---- end file-chooser interception stays on in Pi tabs ----
 
+// ---- what moved Pi's window is recorded ----
+// the visible tab and the window's focus are browser-wide, and another agent, the owner or a
+// page's native dialog can change them; the extension records each change in Pi's window with the
+// bridge commands running at the time, so one with nothing running is known not to be the bridge's
+// (2026-12-12). A watch with a page activates the tab it loads, which is a change this suite causes
+const actTabs = ((await call('pi_tabs', { all: true })).raw.tabs || []);
+const actTarget = actTabs.find((x) => x.session === GUARD_SESSION && !x.active);
+const actWatch = actTarget ? await call('pi_watch', { tabId: actTarget.id, url: base + '?activity-watch=1', settle: 100 }) : null;
+const actLog = (((await call('pi_status')).raw.extension || {}).activity) || [];
+const actHit = actTarget ? actLog.find((e) => e.kind === 'tab-activated' && e.tabId === actTarget.id) : null;
+check('a tab activated in Pi\'s window is recorded with the bridge command that ran at the time',
+  !!actTarget && !!actWatch && !actWatch.isError && Array.isArray(actLog) && !!actHit && actHit.recorded === true && actHit.bridge === true
+    && actHit.inflight.some((c) => c.type === 'watch' && c.session === GUARD_SESSION),
+  JSON.stringify({ target: actTarget && actTarget.id, watch: actWatch && actWatch.text.slice(0, 120), hit: actHit, tail: actLog.slice(-4) }));
+await call('pi_unwatch');
+// ---- end what moved Pi's window is recorded ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)
@@ -1090,7 +1107,9 @@ const piFocused = !(piWindow === null || !focusAfter.includes(piWindow));
 const inv = piFocused ? ((await call('pi_inventory')).raw.windows || []).map((w) => ({ id: w.id, focused: w.focused, tabs: w.tabs, first: String((w.urls || [])[0] || '').slice(0, 50) })) : undefined;
 check('Pi\'s own window never becomes focused during the run',
   !piFocused,
-  JSON.stringify({ piWindow, before: focusBefore, after: focusAfter, at: new Date().toISOString(), windows: inv }));
+  JSON.stringify({ piWindow, before: focusBefore, after: focusAfter, at: new Date().toISOString(), windows: inv,
+    // who moved it: an entry with no bridge command in flight was not the bridge
+    focusEvents: (((state.raw || {}).extension || {}).activity || []).filter((e) => e.kind === 'window-focused') }));
 
 // a recording whose tab goes away must say so rather than assemble a film of the part
 await call('pi_navigate', { url: base + '?rec=1' });

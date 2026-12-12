@@ -213,7 +213,7 @@ const TOOLS = [
   { name: 'pi_reload', description: 'Reload the Pi Bridge extension from its files on disk, so a change to extension/ takes effect without anyone at chrome://extensions. Waits for the new worker to connect and reports whether it started after the request and runs the build on disk. A reload ends every attachment, and any watch, recording, interception rule or armed upload: with one of those active it needs force as well as confirm.',
     inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' }, force: { type: 'boolean' },
       timeoutMs: { type: 'number', description: 'how long to wait for the new worker, 20000 by default, between 3000 and 60000' } } } },
-  { name: 'pi_status', description: 'Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a site for an empty result.',
+  { name: 'pi_status', description: 'Health of the bridge: whether the extension is connected, its version, how many tabs it owns, and the server port and uptime. Use it before blaming a site for an empty result. Its activity list names the last things that moved Pi\'s window or its visible tab, with the bridge commands running at that moment, so a focus change with none running was not the bridge\'s.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'pi_json', description: 'Catch the JSON a page fetches for itself. Usually cleaner than scraping markup: fields arrive labelled and layout changes do not break it.',
     inputSchema: { type: 'object', properties: {

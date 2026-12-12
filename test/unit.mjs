@@ -12,6 +12,7 @@ import { uploadCheck } from '../uploads.mjs';
 import { scanPageText, normalizeForScan } from '../extension/lib/pageText.js';
 import { mergeRules, ruleFor, siteRefusal } from '../extension/lib/siteRules.js';
 import { scanReply, pageWords, BRIDGE_STATE } from '../replyScan.mjs';
+import { createActivity } from '../extension/lib/activity.js';
 import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from '../extension/lib/fileChooser.js';
 import { watchExtension, stamp } from '../stamp.mjs';
 import WebSocket from 'ws';
@@ -1136,6 +1137,29 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
       && recent && recent.at === 1050 && tooOld === null
       && s1After.length === 0 && s2After.length === 2,
     JSON.stringify({ defaults, disables, d1, d2, d3, d4, forS1, recent, tooOld, s1After: s1After.length, s2After: s2After.length }));
+}
+
+// what moved Pi's window or its visible tab is recorded with the commands running at that moment,
+// in a bounded list: an event with nothing in flight is not the bridge's, one with a command in
+// flight names it, and a finished command is no longer named
+{
+  const a = createActivity(5);
+  a.note('window-focused', { windowId: 7 }, 1000);
+  const watch = a.begin('watch', 'agent-1', 1010);
+  const click = a.begin('click', 'agent-2', 1015);
+  a.note('tab-activated', { tabId: 9, recorded: true }, 1020);
+  a.end(watch);
+  a.note('tab-activated', { tabId: 10, recorded: false }, 1030);
+  a.end(click);
+  a.note('window-focused', { windowId: 7 }, 1040);
+  const rows = a.recent(10);
+  for (let i = 0; i < 8; i++) a.note('tab-activated', { tabId: 100 + i }, 2000 + i);
+  check('the record names the bridge commands running when Pi\'s window or visible tab moved, and is bounded',
+    rows.length === 4 && rows[0].bridge === false && rows[0].inflight.length === 0
+      && rows[1].bridge === true && rows[1].inflight.map((c) => c.type + '@' + c.session + '+' + c.ms).join(',') === 'watch@agent-1+10,click@agent-2+5'
+      && rows[2].inflight.length === 1 && rows[2].inflight[0].type === 'click'
+      && rows[3].bridge === false && a.recent(100).length === 5 && a.inflight(3000).length === 0,
+    JSON.stringify({ rows, kept: a.recent(100).length }));
 }
 
 const failed = results.filter((r) => !r).length;

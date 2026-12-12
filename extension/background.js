@@ -10,6 +10,7 @@ import { copyVerdict } from './lib/clipboard.js';
 import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
 import { scanPageText, readVisibleText } from './lib/pageText.js';
 import { siteRefusal } from './lib/siteRules.js';
+import { createActivity } from './lib/activity.js';
 import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from './lib/fileChooser.js';
 // the server's port: the pairing file names it when there is one, and 8791 stands in otherwise
 let PORT = 8791;
@@ -443,6 +444,19 @@ let interceptRules = [];          // { pattern: RegExp, action, to, delayMs, tab
 // click reply, pi_dialogs and pi_status tell the caller to arm an upload first (2026-12-11).
 const chooserLog = [];
 const CHOOSER_KEEP = 100;
+
+// What moved Pi's window or its visible tab, and which bridge commands were running when it did.
+// Only Pi's own window is recorded: the owner's windows change focus all day and would crowd it out.
+// A focus gain with no command in flight is not the bridge's (2026-12-12; see lib/activity.js).
+const activity = createActivity();
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (agentWindow !== undefined && windowId === agentWindow) activity.note('window-focused', { windowId });
+});
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  if (agentWindow === undefined || windowId !== agentWindow) return;
+  const mine = opened.has(tabId);
+  activity.note('tab-activated', { tabId, recorded: mine, session: mine ? sessionOf(tabId) : null });
+});
 
 async function suppressedNotice(tabId, since, target) {
   let hit = recentSuppressedChooser(chooserLog, tabId, since);
@@ -1927,7 +1941,8 @@ async function handle(cmd) {
         watchMirror: kept ? { tabId: kept.tabId, requests: (kept.requests || []).length, console: (kept.console || []).length } : null,
         recording: recording ? { tabId: recording.tabId, frames: recording.frames } : null,
         lostRecording: lostRecording ? { tabId: lostRecording.tabId, frames: lostRecording.frames } : null,
-        owners: [...owners.entries()].map(([t, set]) => t + ':' + [...set].join('+')) };
+        owners: [...owners.entries()].map(([t, set]) => t + ':' + [...set].join('+')),
+        activity: activity.recent(12) };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
       return { version: chrome.runtime.getManifest().version, build: BUILD.build || BUILD.commit || 'unknown', window: agentWindow,
@@ -3258,8 +3273,10 @@ function connect(opts) {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (!msg.id || !msg.command) return;
     let reply;
+    const flight = activity.begin(msg.command.type, msg.command.piSession);
     try { reply = { id: msg.id, ok: true, result: await handle(msg.command) }; }
     catch (e) { reply = { id: msg.id, ok: false, error: String(e && e.message || e) }; }
+    finally { activity.end(flight); }
     // the answer belongs to the socket the command arrived on, and only while that attempt
     // is still the current one
     if (generation !== connectGeneration) return;
