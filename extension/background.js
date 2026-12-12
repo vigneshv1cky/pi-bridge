@@ -10,6 +10,7 @@ import { copyVerdict } from './lib/clipboard.js';
 import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
 import { scanPageText, readVisibleText } from './lib/pageText.js';
 import { siteRefusal } from './lib/siteRules.js';
+import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from './lib/fileChooser.js';
 // the server's port: the pairing file names it when there is one, and 8791 stands in otherwise
 let PORT = 8791;
 // when this worker started: a reload is proved by a worker that started after it was asked for
@@ -275,7 +276,7 @@ async function groupIt(tabId, session = DEFAULT_SESSION) {
 function busyTabs() {
   const busy = new Set(owners.keys());
   for (const r of interceptRules) if (typeof r.tabId === 'number') busy.add(r.tabId);
-  if (pendingChooser && typeof pendingChooser.tabId === 'number') busy.add(pendingChooser.tabId);
+  if (pendingChooser && pendingChooser.armed === true && typeof pendingChooser.tabId === 'number') busy.add(pendingChooser.tabId);
   if (watched && typeof watched.tabId === 'number') busy.add(watched.tabId);
   if (recording && typeof recording.tabId === 'number') busy.add(recording.tabId);
   return busy;
@@ -437,19 +438,55 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 // ---- interception: fail, slow or redirect a request the page makes -----------
 let interceptRules = [];          // { pattern: RegExp, action, to, delayMs, tabId }
 
+// File-chooser events intercepted on Pi tabs: armed uploads are filled and recorded as handled;
+// unarmed file choosers stay suppressed (no native OS NSOpenPanel) and are recorded here so the
+// click reply, pi_dialogs and pi_status tell the caller to arm an upload first (2026-12-11).
+const chooserLog = [];
+const CHOOSER_KEEP = 100;
+
+async function suppressedNotice(tabId, since, target) {
+  let hit = recentSuppressedChooser(chooserLog, tabId, since);
+  if (!hit) {
+    // One tiny CDP round-trip flushes the renderer's microtask queue (async click handlers) and
+    // lets Chrome's browser process deliver Page.fileChooserOpened on the same session pipe (~1 ms).
+    if (target) await cdp(target, 'Runtime.evaluate', { expression: '0' }, 250).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 0));
+    hit = recentSuppressedChooser(chooserLog, tabId, since);
+  }
+  if (!hit) return {};
+  return { fileChooserSuppressed: true, warning: CHOOSER_WARNING };
+}
+
 chrome.debugger.onEvent.addListener(async (source, method, params) => {
   if (method === 'Page.fileChooserOpened') {
-    // the arm belongs to one tab; a dialog in another tab is the owner's and is left alone
-    if (!pendingChooser || pendingChooser.tabId !== source.tabId) return;
-    const { files } = pendingChooser;
-    clearTimeout(pendingChooser.timer);
-    const filled = { files, tabId: source.tabId, at: Date.now(), done: 0 };
-    try {
-      await cdp({ tabId: source.tabId }, 'DOM.setFileInputFiles', { files, backendNodeId: params.backendNodeId });
-      filled.done = files.length;
-    } catch (e) { filled.error = String(e.message || e); }
-    pendingChooser = filled;
-    await cdp({ tabId: source.tabId }, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
+    const tabId = source.tabId;
+    const at = Date.now();
+    const mode = (params && params.mode) || '';
+    const plan = decideChooser({ pending: pendingChooser, tabId });
+    if (plan.action === 'fill') {
+      const arm = pendingChooser;
+      // flip armed synchronously before awaiting CDP so a rapid second chooser cannot double-fill
+      arm.armed = false;
+      clearTimeout(arm.timer);
+      const filled = { files: plan.files, tabId, at, armed: false, done: 0 };
+      try {
+        await cdp({ tabId }, 'DOM.setFileInputFiles', { files: plan.files, backendNodeId: params.backendNodeId });
+        filled.done = plan.files.length;
+      } catch (e) { filled.error = String(e.message || e); }
+      pendingChooser = filled;
+      recordChooser(chooserLog, {
+        tabId, session: dialogOwner(tabId), at, mode, handled: !filled.error, suppressed: false,
+        files: filled.done, ...(filled.error ? { error: filled.error } : {}),
+      }, CHOOSER_KEEP);
+      // keep interception on for Pi-owned tabs; only disable again on a non-Pi tab
+      if (shouldDisableAfterArm(opened.has(tabId))) {
+        await cdp({ tabId }, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
+      }
+      return;
+    }
+    recordChooser(chooserLog, {
+      tabId, session: dialogOwner(tabId), at, mode, handled: false, suppressed: true,
+    }, CHOOSER_KEEP);
     return;
   }
   if (method !== 'Fetch.requestPaused') return;
@@ -628,6 +665,12 @@ async function setUpAttachment(target) {
   // window in front of whatever the owner is doing. Activating the tab is enough.
 
   await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+  // Pi-owned tabs keep file-chooser interception enabled for the life of the debugger attachment
+  // so an unarmed click on a file trigger never opens a native OS file-picker sheet over Pi's
+  // window. Never enabled by default on the owner's own tabs (2026-12-11).
+  if (shouldInterceptByDefault(opened.has(target.tabId))) {
+    await cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined);
+  }
   // A rule is an entry on the tab, not on the session, so a detach does not drop it and
   // Fetch is the only thing that enforces it: the domain is switched back on whenever a rule
   // remains for this tab. Only pi_intercept with clear removes a rule, which is what makes
@@ -852,6 +895,7 @@ async function trustedClick(tabId, rect) {
   // the press and release are the side effect itself, so a retry would click twice a control
   // that has already acted on the first pair
   return withDebugger(tabId, async (target) => {
+    const since = Date.now();
     const x = Math.round(rect.x + rect.width / 2);
     const y = Math.round(rect.y + rect.height / 2);
     const base = { x, y, button: 'left', clickCount: 1 };
@@ -861,7 +905,7 @@ async function trustedClick(tabId, rect) {
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 });
     await cdp(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
     lastClickAt.set(tabId, Date.now());
-    return { clicked: { x, y } };
+    return { clicked: { x, y }, ...(await suppressedNotice(tabId, since, target)) };
   }, { retry: false, painted: true });
 }
 
@@ -1006,7 +1050,7 @@ async function handle(cmd) {
       if (recording) active.push('a recording');
       if (watched) active.push('a watch');
       if (interceptRules.length) active.push(interceptRules.length + ' interception rule' + (interceptRules.length === 1 ? '' : 's'));
-      if (pendingChooser && !pendingChooser.done) active.push('an armed upload');
+      if (pendingChooser && pendingChooser.armed === true) active.push('an armed upload');
       if (active.length && cmd.force !== true) {
         return { refused: 'reload', active, why: 'a reload would end ' + active.join(', '), fix: 'call again with force: true as well as confirm' };
       }
@@ -1148,13 +1192,14 @@ async function handle(cmd) {
           await fire('mouseReleased', to.x, to.y, { button, clickCount: 1 });
           return { from: start, to, steps, durationMs: duration };
         }
+        const since = Date.now();
         await fire('mouseMoved', start.x, start.y, { button: 'none' });
         // the button held while pressed, as the selector click sends it: without it a form control
         // may not treat the pair as a click
         await fire('mousePressed', start.x, start.y, { button, clickCount: cmd.clickCount || 1, buttons: btnMask });
         await fire('mouseReleased', start.x, start.y, { button, clickCount: cmd.clickCount || 1, buttons: 0 });
         lastClickAt.set(id, Date.now());
-        return { clicked: start };
+        return { clicked: start, ...(await suppressedNotice(id, since, target)) };
       }, { retry: false, painted: true }).catch((e) => ({ ok: false, why: String(e.message || e) }));
       lastUsed.set(id, Date.now());
       return { tabId: id, action, ...sent };
@@ -1313,13 +1358,14 @@ async function handle(cmd) {
             if (!done.why) {
               lastUsed.set(id, Date.now());
               return { tabId: id, ok: true, action, what: { role: hit.role, name: hit.name },
-                       where: 'inside a frame, ' + off.depth + ' deep', trusted: true, clicked: done.clicked };
+                       where: 'inside a frame, ' + off.depth + ' deep', trusted: true, ...done };
             }
           }
           // if the offset cannot be resolved, a click inside the frame still does something
           if (hit.backendNodeId) {
             // the element is clicked for real, so a retry would click it a second time; a click
             // that did not happen is reported as one that did not, with the reason it failed
+            const since = Date.now();
             let why;
             const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId), { retry: false })
               .catch((e) => { why = String((e && e.message) || e); return false; });
@@ -1328,7 +1374,8 @@ async function handle(cmd) {
               return { tabId: id, ok: false, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false,
                        why: why || 'the click inside the frame did not happen' };
             }
-            return { tabId: id, ok: true, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false };
+            return { tabId: id, ok: true, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false,
+                     ...(await suppressedNotice(id, since)) };
           }
         }
         // the click goes to the centre of the box, so the page is asked what holds that point:
@@ -1535,13 +1582,18 @@ async function handle(cmd) {
       return { tabId: id, ok: true, app, copied: copy, chars: text.length, text: text.slice(0, cmd.limit || 20000) };
     }
     case 'dialogs': {
-      // a session reads and clears the dialogs its own tabs raised, and those of tabs no session owns
-      const mine = (d) => d.session == null || d.session === (cmd.piSession || DEFAULT_SESSION);
+      // a session reads and clears the dialogs and file-chooser events its own tabs raised,
+      // and those of tabs no session owns
+      const session = cmd.piSession || DEFAULT_SESSION;
+      const mine = (d) => d.session == null || d.session === session;
       if (cmd.clear) {
         for (let i = dialogLog.length - 1; i >= 0; i--) if (mine(dialogLog[i])) dialogLog.splice(i, 1);
-        return { cleared: true, dialogs: [] };
+        clearChoosersForSession(chooserLog, session);
+        return { cleared: true, dialogs: [], fileChoosers: [] };
       }
-      return { dialogs: dialogLog.filter(mine).slice(-20).map(({ session, ...d }) => d), note: 'beforeunload is accepted, everything else dismissed' };
+      return { dialogs: dialogLog.filter(mine).slice(-20).map(({ session: _s, ...d }) => d),
+               fileChoosers: choosersForSession(chooserLog, session, 20),
+               note: 'beforeunload is accepted, alert/confirm/prompt dismissed, unarmed file choosers suppressed in Pi tabs' };
     }
     case 'metrics': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
@@ -1871,6 +1923,7 @@ async function handle(cmd) {
                        url: String(d.url || '').slice(0, 150), error: d.error || '', totalBytes: d.totalBytes || 0 }));
       const kept = (await chrome.storage.session.get(WATCH_STORE).catch(() => ({})))[WATCH_STORE];
       const guards = { blockedDownloads: blockedDownloads.slice(-8), downloadEvents: downloadEvents.slice(-6), recentDownloads,
+        fileChoosers: chooserLog.slice(-6).map(({ session: _s, ...d }) => d),
         watchMirror: kept ? { tabId: kept.tabId, requests: (kept.requests || []).length, console: (kept.console || []).length } : null,
         recording: recording ? { tabId: recording.tabId, frames: recording.frames } : null,
         lostRecording: lostRecording ? { tabId: lostRecording.tabId, frames: lostRecording.frames } : null,
@@ -2497,11 +2550,12 @@ async function handle(cmd) {
               { type: 'char', ...extra, text: glyph, unmodifiedText: glyph });
           }
         };
+        const since = Date.now();
         const sent = await withDebugger(id, async (target) => {
           if (typing) {
             // the characters alone: no key is pressed before or after them
             await sendChars(target, cmd.text, { modifiers: mods });
-            return;
+            return { notice: await suppressedNotice(id, since, target) };
           }
           // the character belongs to the char event alone: sending it on keyDown as well
           // inserts every keystroke twice in a rich editor, which showed up as "HHeelllloo"
@@ -2510,11 +2564,12 @@ async function handle(cmd) {
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...named });
           if (charText) await sendChars(target, charText, { ...base, ...named });
           await cdp(target, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base, ...named });
-        }, { retry: false, painted: true }).then(() => null).catch((e) => String(e.message || e));
+          return { notice: await suppressedNotice(id, since, target) };
+        }, { retry: false, painted: true }).catch((e) => ({ err: String(e.message || e) }));
         lastUsed.set(id, Date.now());
-        if (sent) return { tabId: id, ok: false, trusted: false, key: key || cmd.text, why: sent };
-        return typing ? { tabId: id, trusted: true, typed: cmd.text, modifiers: mods }
-                      : { tabId: id, trusted: true, key, modifiers: mods };
+        if (sent.err) return { tabId: id, ok: false, trusted: false, key: key || cmd.text, why: sent.err };
+        return typing ? { tabId: id, trusted: true, typed: cmd.text, modifiers: mods, ...sent.notice }
+                      : { tabId: id, trusted: true, key, modifiers: mods, ...sent.notice };
       }
       const out = await run(id, (spec) => {
         const el = document.activeElement || document.body;
@@ -2533,23 +2588,33 @@ async function handle(cmd) {
       const files = cmd.files || (cmd.file ? [cmd.file] : []);
       // reading back what an armed chooser did, since its reply arrives long after the arm
       if (cmd.status === true) {
-        if (!pendingChooser || pendingChooser.tabId !== id) return { tabId: id, armed: false };
-        return { tabId: id, armed: !pendingChooser.done && !pendingChooser.error,
+        const suppressed = recentSuppressedChooser(chooserLog, id, 0);
+        if (!pendingChooser || pendingChooser.tabId !== id) {
+          return { tabId: id, armed: false, ...(suppressed ? { lastSuppressedChooser: suppressed.at } : {}) };
+        }
+        return { tabId: id, armed: pendingChooser.armed === true,
                  done: pendingChooser.done || 0, error: pendingChooser.error,
-                 files: pendingChooser.files, ageMs: Date.now() - pendingChooser.at };
+                 files: pendingChooser.files, ageMs: Date.now() - pendingChooser.at,
+                 ...(suppressed ? { lastSuppressedChooser: suppressed.at } : {}) };
       }
       // a chooser that only exists after a click cannot be found by selector: arm the
       // interception and let the dialog report the node to fill
       if (cmd.arm === true) {
         if (cmd.confirm !== true) return { tabId: id, refused: 'upload', files, why: 'a file would leave this machine', fix: 'call again with confirm: true' };
-        // the interception is turned off again on a timer, or a dialog later in the
-        // session would be swallowed with nothing to fill it
-        const arm = { files, tabId: id, at: Date.now(), timer: null };
+        // replace any prior armed chooser cleanly; on a Pi tab interception stays on
+        if (pendingChooser && pendingChooser.timer) clearTimeout(pendingChooser.timer);
+        if (pendingChooser && pendingChooser.tabId !== id && shouldDisableAfterArm(opened.has(pendingChooser.tabId))) {
+          withDebugger(pendingChooser.tabId, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false })).catch(() => undefined);
+        }
+        const arm = { files, tabId: id, at: Date.now(), armed: true, timer: null };
         arm.timer = setTimeout(() => {
           // only this arm may expire itself, and never by taking the screen
           if (pendingChooser !== arm) return;
+          arm.armed = false;
           pendingChooser = null;
-          withDebugger(id, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false })).catch(() => undefined);
+          if (shouldDisableAfterArm(opened.has(id))) {
+            withDebugger(id, (target) => cdp(target, 'Page.setInterceptFileChooserDialog', { enabled: false })).catch(() => undefined);
+          }
         }, CHOOSER_MS);
         let installed = null;
         try {
@@ -2729,10 +2794,11 @@ async function handle(cmd) {
               if (no) return { tabId: id, ...no, where: 'accessibility tree' };
             }
             // the element is clicked for real, so a retry would click it a second time
+            const since = Date.now();
             await withDebugger(id, (target) => clickNode(target, only.backendNodeId), { retry: false }).catch(() => undefined);
             lastUsed.set(id, Date.now());
             return { tabId: id, matched: 1, clicked: only.name, role: only.role, trusted: false,
-                     note: 'clicked through the accessibility tree, in whichever frame holds it' };
+                     note: 'clicked through the accessibility tree, in whichever frame holds it', ...(await suppressedNotice(id, since)) };
           }
           if (withNode.length > 1) return { tabId: id, matched: withNode.length, why: 'ambiguous across frames',
             candidates: withNode.map((m) => m.role + ' ' + m.name.slice(0, 40)) };
@@ -2745,6 +2811,8 @@ async function handle(cmd) {
             func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'label', want }] }).catch(() => []);
           const f = (hits || []).find((h) => h.result && h.result.matched === 1);
           if (f) {
+            if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => undefined);
+            const since = Date.now();
             const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [f.frameId] }, func: submitProbe,
               args: [{ irreversible: IRREVERSIBLE_SRC, by: 'label', want, click: true, unique: true, confirm: cmd.confirm === true, approved: approvedOf(cmd) }] })
               .then((r) => (r && r[0] && r[0].result) || null).catch(() => null);
@@ -2754,7 +2822,7 @@ async function handle(cmd) {
               if (no) return { tabId: id, ...no, where: 'frame ' + f.frameId };
               return { tabId: id, ok: false, matched: done ? done.matched : 0, where: 'frame ' + f.frameId, why: 'the control was not pressed' };
             }
-            return { tabId: id, matched: 1, clicked: done.label || f.result.label, where: 'frame ' + f.frameId, trusted: false };
+            return { tabId: id, matched: 1, clicked: done.label || f.result.label, where: 'frame ' + f.frameId, trusted: false, ...(await suppressedNotice(id, since)) };
           }
         }
         if (hit.matched !== 1) return { tabId: id, ...hit };
@@ -2789,6 +2857,8 @@ async function handle(cmd) {
           func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }] }).catch(() => []);
         const hit = (hits || []).find((h) => h.result && h.result.matched === 1);
         if (hit) {
+          if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => undefined);
+          const since = Date.now();
           // checked and pressed in one turn of the frame that holds it
           const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [hit.frameId] }, func: submitProbe,
             args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector, click: true, unique: true, confirm: cmd.confirm === true, approved: approvedOf(cmd) }] })
@@ -2800,7 +2870,8 @@ async function handle(cmd) {
             return { tabId: id, ok: false, matched: done ? done.matched : 0, where: 'frame ' + hit.frameId, why: 'the control was not pressed' };
           }
           return { tabId: id, matched: 1, trusted: false, where: 'frame ' + hit.frameId, clicked: done.label, ok: true,
-                   note: 'clicked inside the frame: a cross-origin frame gives no page coordinates, so this click is not trusted' };
+                   note: 'clicked inside the frame: a cross-origin frame gives no page coordinates, so this click is not trusted',
+                   ...(await suppressedNotice(id, since)) };
         }
         return found;
       }
@@ -2818,6 +2889,8 @@ async function handle(cmd) {
         return { tabId: id, matched: 1, trusted: true, ...hit };
       }
       // no box to press at: pressed by script, checked and pressed in one turn of the page
+      if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => undefined);
+      const since = Date.now();
       const hit = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector, click: true, unique: true,
         confirm: cmd.confirm === true }]).catch(() => null);
       if (!hit || hit.clicked !== true) {
@@ -2825,7 +2898,7 @@ async function handle(cmd) {
         if (no) return { tabId: id, ...no };
         return { tabId: id, ok: false, matched: hit ? hit.matched : 0, why: 'the control was not pressed' };
       }
-      return { tabId: id, matched: 1, trusted: false };
+      return { tabId: id, matched: 1, trusted: false, ...(await suppressedNotice(id, since)) };
     }
     case 'look': {
       // a page painted rather than marked up has no selector worth reading, so the model is

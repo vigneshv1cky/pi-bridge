@@ -927,6 +927,66 @@ check('an immediate pointer click on a fresh background tab lands every time', p
 check('an immediate key press on a fresh background tab lands every time', paintKeys === 5, `${paintKeys}/5`);
 // ---- end input waits for a background tab's first paint ----
 
+// ---- file-chooser interception stays on in Pi tabs ----
+// an unarmed click on a file trigger opened a real macOS file-picker sheet (NSOpenPanel) over Pi's
+// window and left it stuck across navigations because interception was only turned on during an
+// armed upload and disabled immediately after (2026-12-11). Pi tabs now keep interception on for
+// the life of the debugger attachment, suppress unarmed choosers with a warning and log them
+extraPages.set('/file-chooser.html', `<!doctype html><html><body style="margin:20px">
+<p id="alive">ready</p>
+<input id="direct" type="file" style="padding:8px">
+<label id="pick-lbl" for="direct" style="display:inline-block;padding:10px;border:1px solid #888">Pick file</label>
+<input id="hidden-file" type="file" style="display:none">
+<button id="from-device" type="button" style="padding:12px" onclick="document.getElementById('hidden-file').click()">From Device</button>
+</body></html>`);
+const fcFileA = path.join(os.tmpdir(), 'pi-guard-upload-a-' + process.pid + '.txt');
+const fcFileB = path.join(os.tmpdir(), 'pi-guard-upload-b-' + process.pid + '.txt');
+fs.writeFileSync(fcFileA, 'upload a\n');
+fs.writeFileSync(fcFileB, 'upload b\n');
+try {
+  const fcTab = (await call('pi_navigate', { url: base + 'file-chooser.html', wait: 'complete' })).raw.tabId;
+  const unarmedLbl = await call('pi_click', { selector: '#pick-lbl', tabId: fcTab });
+  const unarmedBtn = await call('pi_click', { selector: '#from-device', tabId: fcTab });
+  const fcAlive = (await call('pi_eval', { code: "document.getElementById('alive').textContent", tabId: fcTab, timeoutMs: 2000 })).raw.value;
+  const fcMine = ((await call('pi_dialogs', {})).raw.fileChoosers || []).filter((x) => x.tabId === fcTab && x.suppressed === true && x.handled === false);
+  const fcOther = ((await call('pi_dialogs', {}, OTHER)).raw.fileChoosers || []).filter((x) => x.tabId === fcTab);
+  const fcStatus = (((await call('pi_status', {})).raw.extension || {}).fileChoosers || []).filter((x) => x.tabId === fcTab && x.suppressed === true);
+  check('an unarmed click on a file trigger is intercepted, warned, logged per session and does not hang the tab',
+    !unarmedLbl.isError && unarmedLbl.raw.fileChooserSuppressed === true && !!unarmedLbl.raw.warning
+      && !unarmedBtn.isError && unarmedBtn.raw.fileChooserSuppressed === true && !!unarmedBtn.raw.warning
+      && fcAlive === 'ready' && fcMine.length >= 2 && fcOther.length === 0 && fcStatus.length >= 1,
+    JSON.stringify({ lbl: unarmedLbl.raw, btn: unarmedBtn.raw, fcAlive, mine: fcMine.length, other: fcOther.length, status: fcStatus.length }));
+
+  const armedRes = await call('pi_upload', { selector: '#hidden-file', arm: true, files: [fcFileA], confirm: true, tabId: fcTab });
+  const armedClick = await call('pi_click', { selector: '#from-device', tabId: fcTab });
+  await new Promise((res) => setTimeout(res, 100));
+  const armStatus = await call('pi_upload', { selector: '#hidden-file', status: true, tabId: fcTab });
+  const armedName = (await call('pi_eval', { code: "document.getElementById('hidden-file').files[0]?.name || ''", tabId: fcTab })).raw.value;
+  const handledLog = ((await call('pi_dialogs', {})).raw.fileChoosers || []).filter((x) => x.tabId === fcTab && x.handled === true && x.suppressed === false && x.files === 1);
+  check('an armed upload fills the file chooser and logs it as handled',
+    !armedRes.isError && armedRes.raw.armed === true && !armedClick.isError && !armedClick.raw.fileChooserSuppressed
+      && armStatus.raw.armed === false && armStatus.raw.done === 1 && armedName === path.basename(fcFileA) && handledLog.length >= 1,
+    JSON.stringify({ armed: armedRes.raw.armed, status: armStatus.raw, armedName, handled: handledLog.length }));
+
+  // interception must stay on after an armed upload completes, and the spent arm must never re-upload
+  await call('pi_eval', { code: "document.getElementById('hidden-file').value = ''", tabId: fcTab });
+  const postArm = await call('pi_click', { selector: '#from-device', tabId: fcTab });
+  const postArmName = (await call('pi_eval', { code: "document.getElementById('hidden-file').files[0]?.name || ''", tabId: fcTab })).raw.value;
+  check('an unarmed click after an armed upload stays suppressed and never re-uploads the previous file',
+    !postArm.isError && postArm.raw.fileChooserSuppressed === true && !!postArm.raw.warning && postArmName === '',
+    JSON.stringify({ postArm: postArm.raw, postArmName }));
+
+  const directUp = await call('pi_upload', { selector: '#direct', files: [fcFileB], confirm: true, tabId: fcTab });
+  const directName = (await call('pi_eval', { code: "document.getElementById('direct').files[0]?.name || ''", tabId: fcTab })).raw.value;
+  check('a direct selector upload sets the file cleanly alongside default file-chooser interception',
+    !directUp.isError && directUp.raw.ok === true && directUp.raw.files === 1 && directName === path.basename(fcFileB),
+    JSON.stringify({ reply: directUp.raw, directName }));
+} finally {
+  fs.rmSync(fcFileA, { force: true });
+  fs.rmSync(fcFileB, { force: true });
+}
+// ---- end file-chooser interception stays on in Pi tabs ----
+
 // ---- an agent that has exited ----
 // a session named after an agent process that has gone belongs to nobody: the next close-all from
 // any session closes its tabs, which no live session's close-all reached before (2026-12-11)

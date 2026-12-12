@@ -6,11 +6,15 @@ Plain record of what changed and why. Dates are the day the change landed.
 
 Commits after the `v0.4.0` tag; the version stays 0.4.0 until a release is cut.
 
+Tools
+- Pi-owned tabs enable file-chooser interception by default whenever the debugger attaches and keep it enabled for the life of the attachment instead of turning it off after an armed upload finishes or expires. In live use, an unarmed click on a file trigger opened a native macOS file-picker sheet (`NSOpenPanel`) over Pi's window that stayed stuck across navigations. Armed uploads still fill the input and log as handled without re-uploading on subsequent unarmed clicks; unarmed file choosers stay suppressed, are recorded in a bounded per-session log exposed in `pi_dialogs` (`fileChoosers`) and `pi_status`, and attach `fileChooserSuppressed: true` with a warning on click, act, pointer and key-press replies. Owner tabs never enable interception by default and still disable it after an explicit arm completes or expires. The pure rules live in `extension/lib/fileChooser.js`.
+
 Documents
 - Added a two-sentence motivation under the opening paragraph of `README.md` explaining why Pi Bridge exists instead of headless browsers, desktop scripting or remote debugging ports, and gathered the remaining operational boundaries (explicit tab ids across sessions, chat-only owner approval, English-only irreversible labels, carefully worded hostile pages, and dual MCP/shell bridge sessions) into `Known limits`.
 - Corrected seven documentation discrepancies found in an audit after 0.4.0: `README.md` now lists two tab-activating paths (recording and watching a URL in Pi's window) rather than three (screenshots moved to the debugger), updates the opening benchmark date to 2026-12-11, the local-handler count from seven to eight (also in `server.mjs`), the screenshot prose figures to 55.8 ms max / 49.5 ms median, the bulk-reader description in `server.mjs` to 135.2 ms, and the build-stamp row to include `pi_reload`; `bench/README.md` and `bench/bench.mjs` drop the obsolete two-captures-per-second retry-ladder note; and `extension/popup.html` notes automatic pairing via `extension/lib/pairing.json` before the manual fallback.
 
 Tests
+- Four guard assertions exercise file-chooser interception live: unarmed clicks on a file label and a button-triggered hidden file input are suppressed, warned on the click reply, logged per session in `pi_dialogs` and `pi_status`, and leave the tab responsive; an armed upload fills the hidden input and logs as handled; a subsequent unarmed click stays suppressed and never re-uploads the spent arm; and a direct selector upload still works. One unit assertion covers `extension/lib/fileChooser.js`. A hundred and twenty-one guard and seventy unit assertions.
 - Re-ran the 60 s two-session concurrency test (`test/concurrency.mjs`) on 0.4.0 (build `c7c692d`): 245 and 246 rounds (median 247–248 ms), zero wrong tab, zero lost clicks or keys, zero wrong text or pictures, and clean per-session close-all.
 
 ## 0.4.0 — 2026-12-11

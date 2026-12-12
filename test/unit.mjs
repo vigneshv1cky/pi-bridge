@@ -12,6 +12,7 @@ import { uploadCheck } from '../uploads.mjs';
 import { scanPageText, normalizeForScan } from '../extension/lib/pageText.js';
 import { mergeRules, ruleFor, siteRefusal } from '../extension/lib/siteRules.js';
 import { scanReply, pageWords, BRIDGE_STATE } from '../replyScan.mjs';
+import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from '../extension/lib/fileChooser.js';
 import { watchExtension, stamp } from '../stamp.mjs';
 import WebSocket from 'ws';
 import fs from 'node:fs';
@@ -1101,6 +1102,40 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   const ms = performance.now() - t0;
   check('a huge reply is scanned within a bound of characters', r.words < 40000 && r.words > 1000 && ms < 1500,
     JSON.stringify({ words: r.words, ms: Math.round(ms) }));
+}
+
+// File-chooser interception: enabled by default on Pi-owned tabs and kept on after an armed
+// upload completes or expires; never enabled by default on the owner's tabs, where an explicit arm
+// turns it back off afterwards. A completed or errored arm never re-uploads on a later unarmed
+// click, and the chooser log is bounded and scoped by session (2026-12-11).
+{
+  const defaults = [shouldInterceptByDefault(true), shouldInterceptByDefault(false), shouldInterceptByDefault(undefined)];
+  const disables = [shouldDisableAfterArm(true), shouldDisableAfterArm(false)];
+  const armed = { tabId: 10, armed: true, files: ['/tmp/resume.pdf'] };
+  const filled = { tabId: 10, armed: false, done: 1, files: ['/tmp/resume.pdf'] };
+  const otherTab = { tabId: 11, armed: true, files: ['/tmp/resume.pdf'] };
+  const d1 = decideChooser({ pending: armed, tabId: 10 });
+  const d2 = decideChooser({ pending: filled, tabId: 10 });
+  const d3 = decideChooser({ pending: otherTab, tabId: 10 });
+  const d4 = decideChooser({ pending: null, tabId: 10 });
+  const log = [];
+  for (let i = 0; i < 6; i++) recordChooser(log, { tabId: 10, session: i % 2 ? 's1' : 's2', at: 1000 + i * 10, handled: false, suppressed: true }, 4);
+  const forS1 = choosersForSession(log, 's1', 20);
+  const recent = recentSuppressedChooser(log, 10, 1045);
+  const tooOld = recentSuppressedChooser(log, 10, 1060);
+  clearChoosersForSession(log, 's1');
+  const s1After = choosersForSession(log, 's1', 20);
+  const s2After = choosersForSession(log, 's2', 20);
+  check('file-chooser interception stays on for Pi tabs, suppresses unarmed and post-fill events, and keeps a bounded per-session log',
+    JSON.stringify(defaults) === JSON.stringify([true, false, false])
+      && JSON.stringify(disables) === JSON.stringify([false, true])
+      && d1.action === 'fill' && d1.files[0] === '/tmp/resume.pdf'
+      && d2.action === 'suppress' && d2.warning === CHOOSER_WARNING
+      && d3.action === 'suppress' && d4.action === 'suppress'
+      && forS1.length === 2 && forS1.every((e) => !('session' in e))
+      && recent && recent.at === 1050 && tooOld === null
+      && s1After.length === 0 && s2After.length === 2,
+    JSON.stringify({ defaults, disables, d1, d2, d3, d4, forS1, recent, tooOld, s1After: s1After.length, s2After: s2After.length }));
 }
 
 const failed = results.filter((r) => !r).length;

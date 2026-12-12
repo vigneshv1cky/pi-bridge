@@ -240,7 +240,7 @@ const TOOLS = [
       trusted: { type: 'boolean', description: 'send the keys through the debugger so sites cannot tell them from the owner\'s; on by default when submit is set' },
       tabId: { type: 'number' } },
       required: [] } },
-  { name: 'pi_upload', description: 'Set files on a file input by path. Only the browser can do this; a script cannot. Refused without confirm, because a file leaves the machine.',
+  { name: 'pi_upload', description: 'Set files on a file input by path. Only the browser can do this; a script cannot. Refused without confirm, because a file leaves the machine. Pi tabs keep file-chooser interception on by default so an unarmed click never opens a native OS file picker; pass arm: true before clicking a file trigger.',
     inputSchema: { type: 'object', properties: {
       arm: { type: 'boolean', description: 'wait for the next file dialog to open, then fill it: for inputs created on click or inside a frame' },
       status: { type: 'boolean', description: 'report what an armed chooser did, since its reply arrives long after the arm' },
@@ -381,7 +381,7 @@ const TOOLS = [
       limit: { type: 'number', description: 'cap on a returned string, 20000 by default' },
       confirm: { type: 'boolean', description: 'required for the main world' },
       tabId: { type: 'number' } }, required: ['code'] } },
-  { name: 'pi_dialogs', description: 'What the pages Pi drove tried to ask, and what the bridge answered: a beforeunload is accepted so a navigation is not stopped by a "leave site?" prompt, an alert, confirm or prompt is dismissed. Each session lists the dialogs its own tabs raised. Use clear to empty that list.',
+  { name: 'pi_dialogs', description: 'What the pages Pi drove tried to ask, and what the bridge answered: a beforeunload is accepted so a navigation is not stopped by a "leave site?" prompt, an alert, confirm or prompt is dismissed, and unarmed file choosers in Pi tabs are suppressed and listed under fileChoosers. Each session lists only its own tabs. Use clear to empty both lists.',
     inputSchema: { type: 'object', properties: { clear: { type: 'boolean' } } } },
   { name: 'pi_read_selection', description: 'Read the text an app can copy, for the ones that paint their content and expose nothing to extraction: select in the app, run its own Copy, and return the clipboard. Google Sheets takes a range (A1:C20) and returns tab-separated cells; a Docs document is selected whole. It replaces whatever the owner had on the clipboard.',
     inputSchema: { type: 'object', properties: {
