@@ -25,6 +25,7 @@
   "scripts": {
     "test": "node test/unit.mjs && node test/parity.mjs && node test/guards.mjs",
     "test:reload": "node test/reload.mjs",
+    "test:idle": "node test/idle.mjs",
     "bench": "node bench/bench.mjs",
     "postinstall": "node stamp.mjs"
   }

@@ -13,6 +13,7 @@ import { scanPageText, normalizeForScan } from '../extension/lib/pageText.js';
 import { mergeRules, ruleFor, siteRefusal } from '../extension/lib/siteRules.js';
 import { scanReply, pageWords, BRIDGE_STATE } from '../replyScan.mjs';
 import { createActivity } from '../extension/lib/activity.js';
+import { releasable, IDLE_DETACH_MS } from '../extension/lib/idleRelease.js';
 import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from '../extension/lib/fileChooser.js';
 import { watchExtension, stamp } from '../stamp.mjs';
 import WebSocket from 'ws';
@@ -1160,6 +1161,22 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
       && rows[2].inflight.length === 1 && rows[2].inflight[0].type === 'click'
       && rows[3].bridge === false && a.recent(100).length === 5 && a.inflight(3000).length === 0,
     JSON.stringify({ rows, kept: a.recent(100).length }));
+}
+
+// an attached tab nobody has used for the idle time is let go of, and one that something holds, a
+// command is using, or has no recorded use is not
+{
+  const now = 1_000_000;
+  const attached = new Set([1, 2, 3, 4, 5, 6]);
+  const lastUse = new Map([[1, now - IDLE_DETACH_MS - 1], [2, now - IDLE_DETACH_MS], [3, now - IDLE_DETACH_MS + 1], [4, now - 10 * IDLE_DETACH_MS], [5, now - 10 * IDLE_DETACH_MS]]);
+  const inUse = new Map([[4, 1]]);
+  const busy = new Set([5]);
+  const out = releasable({ attached, lastUse, inUse, busy, now });
+  const none = releasable({ attached: new Set(), lastUse, inUse, busy, now });
+  const shorter = releasable({ attached: new Set([3]), lastUse, inUse, busy: new Set(), now, idleMs: 1 });
+  check('an attached tab is released only when nothing holds it, no command is using it, and it has been idle for the whole time',
+    JSON.stringify(out) === JSON.stringify([1, 2]) && none.length === 0 && JSON.stringify(shorter) === JSON.stringify([3]) && IDLE_DETACH_MS === 30000,
+    JSON.stringify({ out, none, shorter, idle: IDLE_DETACH_MS }));
 }
 
 const failed = results.filter((r) => !r).length;

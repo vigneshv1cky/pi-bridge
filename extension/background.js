@@ -11,6 +11,7 @@ import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
 import { scanPageText, readVisibleText } from './lib/pageText.js';
 import { siteRefusal } from './lib/siteRules.js';
 import { createActivity } from './lib/activity.js';
+import { releasable, IDLE_DETACH_MS } from './lib/idleRelease.js';
 import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from './lib/fileChooser.js';
 // the server's port: the pairing file names it when there is one, and 8791 stands in otherwise
 let PORT = 8791;
@@ -720,9 +721,54 @@ async function release(tabId, who) {
   return true;
 }
 
-// Chrome throttles a detach followed by an attach on the same tab to about five seconds,
-// so the attachment is kept for the life of the tab rather than cycled per action
+// One attachment per tab is shared by every user of the tab, and is kept while the tab is in use.
+// A tab nobody has used for IDLE_DETACH_MS is released, because Chrome shows its "started debugging
+// this browser" bar in every window for as long as any tab is attached, and the next command attaches
+// it again in 2 to 12 ms (eight trials, Chrome 158, 2026-12-12; the older belief that Chrome slows a
+// re-attach to about five seconds did not hold). A tab something else holds is never released: a
+// watch, a recording, an interception rule, an armed upload (see busyTabs), nor one a command is using.
 const attachedTabs = new Set();
+const lastDebuggerUse = new Map();   // tab id -> when a command last used its attachment
+const inUse = new Map();             // tab id -> how many commands are using it right now
+const releasing = new Map();         // tab id -> the release in progress, which a command waits for
+let releaseTimer = null;
+
+function touchDebugger(tabId) {
+  lastDebuggerUse.set(tabId, Date.now());
+  clearTimeout(releaseTimer);
+  releaseTimer = setTimeout(() => { releaseIdle().catch(() => undefined); }, IDLE_DETACH_MS + 500);
+}
+
+async function releaseIdle() {
+  const ids = releasable({ attached: attachedTabs, lastUse: lastDebuggerUse, inUse, busy: busyTabs(), now: Date.now() });
+  // marked as releasing before anything is awaited, so a command that arrives meanwhile waits for it
+  await Promise.all(ids.map((id) => {
+    const done = (async () => {
+      try { await chrome.debugger.detach({ tabId: id }); } catch { /* the tab may be gone already */ }
+      attachedTabs.delete(id);
+      paintedTabs.delete(id);
+      lastDebuggerUse.delete(id);
+    })();
+    releasing.set(id, done);
+    return done.finally(() => releasing.delete(id));
+  }));
+  // the next look is for when the quietest tab that could be released becomes due: a sweep a second
+  // before a tab was due, which the keepalive alarm can cause, must not push the release back by half
+  // the idle time (it did, in the first version, and nothing was released at the time the test waited).
+  // A tab something holds or a command is using is left out: it is looked at again when its use ends
+  const now = Date.now();
+  const held = busyTabs();
+  let due = Infinity;
+  for (const id of attachedTabs) {
+    if (held.has(id) || (inUse.get(id) || 0) > 0) continue;
+    const last = lastDebuggerUse.get(id);
+    due = Math.min(due, last === undefined ? IDLE_DETACH_MS : Math.max(0, last + IDLE_DETACH_MS - now));
+  }
+  if (due !== Infinity) {
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(() => { releaseIdle().catch(() => undefined); }, due + 250);
+  }
+}
 
 // A background tab created with active: false never paints until the debugger switches on
 // focus emulation, and Chromium drops mousePressed and keyDown until first-paint commits
@@ -812,6 +858,18 @@ async function isDead(tabId, e) {
 }
 
 async function withDebugger(tabId, fn, opts = {}) {
+  inUse.set(tabId, (inUse.get(tabId) || 0) + 1);
+  try {
+    if (releasing.has(tabId)) await releasing.get(tabId).catch(() => undefined);
+    return await withDebuggerNow(tabId, fn, opts);
+  } finally {
+    const left = (inUse.get(tabId) || 1) - 1;
+    if (left > 0) inUse.set(tabId, left); else inUse.delete(tabId);
+    if (attachedTabs.has(tabId)) touchDebugger(tabId);
+  }
+}
+
+async function withDebuggerNow(tabId, fn, opts = {}) {
   const target = { tabId };
   // a press or release sent to a tab that is not in front is discarded silently, so focus
   // emulation is switched on when the attachment is made, below: that is what makes presses
@@ -864,6 +922,18 @@ async function withDebugger(tabId, fn, opts = {}) {
 // first thing sent is exactly what must not be repeated, so the record is proved live with
 // one read-only command before any work that cannot be retried.
 async function ensureAttached(tabId) {
+  inUse.set(tabId, (inUse.get(tabId) || 0) + 1);
+  try {
+    if (releasing.has(tabId)) await releasing.get(tabId).catch(() => undefined);
+    return await ensureAttachedNow(tabId);
+  } finally {
+    const left = (inUse.get(tabId) || 1) - 1;
+    if (left > 0) inUse.set(tabId, left); else inUse.delete(tabId);
+    if (attachedTabs.has(tabId)) touchDebugger(tabId);
+  }
+}
+
+async function ensureAttachedNow(tabId) {
   const target = { tabId };
   // the frame tree: one round trip that reads the structure of the page and changes nothing
   const probe = () => cdp(target, 'Page.getFrameTree', undefined, 4000);
@@ -1960,7 +2030,8 @@ async function handle(cmd) {
         recording: recording ? { tabId: recording.tabId, frames: recording.frames } : null,
         lostRecording: lostRecording ? { tabId: lostRecording.tabId, frames: lostRecording.frames } : null,
         owners: [...owners.entries()].map(([t, set]) => t + ':' + [...set].join('+')),
-        activity: activity.recent(12) };
+        activity: activity.recent(12),
+        attached: [...attachedTabs], idleDetachMs: IDLE_DETACH_MS };
       const piWindows = await windowsWithPiGroup();
       const all = await chrome.windows.getAll();
       return { version: chrome.runtime.getManifest().version, build: BUILD.build || BUILD.commit || 'unknown', window: agentWindow,
@@ -3328,7 +3399,7 @@ chrome.runtime.onStartup.addListener(() => loadToken().then(connect));
 chrome.runtime.onInstalled.addListener(() => loadToken().then(connect));
 loadToken().then(connect);
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });   // 30 s is Chrome's floor
-chrome.alarms.onAlarm.addListener(() => connect());   // the single-flight guard lives in connect()
+chrome.alarms.onAlarm.addListener(() => { connect(); releaseIdle().catch(() => undefined); });   // the single-flight guard lives in connect()
 
 function markOpened(id, session = DEFAULT_SESSION) { record.mark(id, session); }
 // whose the one watch is: a watch from before sessions, or restored without an owner, is the default session's

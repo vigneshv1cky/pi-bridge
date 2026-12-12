@@ -1011,6 +1011,14 @@ check('a tab activated in Pi\'s window is recorded with the bridge command that 
     && actHit.inflight.some((c) => c.type === 'watch' && c.session === GUARD_SESSION),
   JSON.stringify({ target: actTarget && actTarget.id, watch: actWatch && actWatch.text.slice(0, 120), hit: actHit, tail: actLog.slice(-4) }));
 await call('pi_unwatch');
+// the bridge says which tabs the debugger is attached to: a tab it has just clicked in is one of them
+// (the release of idle ones, which the status also makes visible, is tested by test/idle.mjs)
+const attTab = (await call('pi_navigate', { url: base + '?attached-list', wait: 'complete' })).raw.tabId;
+await call('pi_click', { selector: 'body', tabId: attTab });
+const attStatus = ((await call('pi_status')).raw.extension || {});
+check('the status lists the tabs the debugger is attached to, and the idle time after which one is released',
+  Array.isArray(attStatus.attached) && attStatus.attached.includes(attTab) && typeof attStatus.idleDetachMs === 'number' && attStatus.idleDetachMs >= 10000,
+  JSON.stringify({ tab: attTab, attached: attStatus.attached, idle: attStatus.idleDetachMs }));
 // ---- end what moved Pi's window is recorded ----
 
 // ---- a tab with a leave-site prompt still closes when no debugger is attached ----
