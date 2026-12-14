@@ -1,6 +1,6 @@
 // Tests that need no browser: the rules that must hold whatever Chrome does.
 import { closeTabs } from '../extension/lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION, groupTitleFor, isPiGroupTitle, groupColourFor } from '../extension/lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, childTabAction, DEFAULT_SESSION, groupTitleFor, isPiGroupTitle, groupColourFor } from '../extension/lib/tabRecord.js';
 import { submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames, irreversibleKind, approvalRefusal, approvedOf } from '../extension/lib/submitGate.js';
 import { deletionRefusal, deletionOutcome } from '../extension/lib/savedGroups.js';
 import { createJournal } from '../journal.mjs';
@@ -1024,20 +1024,31 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
       let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
       if (!msg.id || !msg.command) return;
       seen.push({ type: msg.command.type, sites: msg.command.sites });
-      w.send(JSON.stringify({ id: msg.id, ok: true, result: { tabs: [] } }));
+      const res = msg.command.type === 'text' ? { tabId: 1, url: 'https://ok.example/', text: 'hello' }
+        : msg.command.type === 'recordStart' ? { ok: false, why: 'mock' }
+        : { tabs: [] };
+      w.send(JSON.stringify({ id: msg.id, ok: true, result: res }));
     });
   });
   await sleep(200);
   const blocked = await rpc('tools/call', { name: 'pi_navigate', arguments: { url: 'https://shop.blocked.example/' } });
   await rpc('tools/call', { name: 'pi_tabs', arguments: {} });
+  await rpc('tools/call', { name: 'pi_snapshot', arguments: { name: 's1' } });
+  await rpc('tools/call', { name: 'pi_diff', arguments: { name: 's1' } });
+  await rpc('tools/call', { name: 'pi_record_start', arguments: {} });
   child.kill('SIGKILL');
   if (ws) ws.terminate();
   fs.rmSync(home, { recursive: true, force: true });
   const refusal = (() => { try { return JSON.parse(blocked.result.content[0].text); } catch { return null; } })();
+  const wantSites = JSON.stringify({ block: ['blocked.example'], ask: ['ask.example'], allow: [] });
   const tabsCmd = seen.find((s) => s.type === 'tabs');
-  check('the server refuses to open a blocked address before sending anything, and sends the merged rules with every command',
+  const textCmds = seen.filter((s) => s.type === 'text');
+  const recCmd = seen.find((s) => s.type === 'recordStart');
+  check('the server refuses to open a blocked address before sending anything, and sends the merged rules with every command including snapshot, diff and recording',
     !!refusal && refusal.refused === 'site' && refusal.rule === 'block' && !seen.some((s) => s.type === 'navigate')
-      && !!tabsCmd && JSON.stringify(tabsCmd.sites) === JSON.stringify({ block: ['blocked.example'], ask: ['ask.example'], allow: [] }),
+      && !!tabsCmd && JSON.stringify(tabsCmd.sites) === wantSites
+      && textCmds.length === 2 && textCmds.every((c) => JSON.stringify(c.sites) === wantSites)
+      && !!recCmd && JSON.stringify(recCmd.sites) === wantSites,
     JSON.stringify({ refusal, seen }));
 }
 
@@ -1177,6 +1188,27 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
   check('an attached tab is released only when nothing holds it, no command is using it, and it has been idle for the whole time',
     JSON.stringify(out) === JSON.stringify([1, 2]) && none.length === 0 && JSON.stringify(shorter) === JSON.stringify([3]) && IDLE_DETACH_MS === 30000,
     JSON.stringify({ out, none, shorter, idle: IDLE_DETACH_MS }));
+}
+
+// a child tab or popup opened by a Pi tab still inside Pi's window is adopted into the opener's
+// session and moved back into Pi's window when Chrome opened it elsewhere; anything opened from the
+// owner's own window, including from a Pi tab he dragged there, is left untouched
+{
+  const opened = new Set([10, 11]);
+  const sessionOf = (id) => (id === 10 ? 'agent-a' : 'agent-b');
+  const inPi = { id: 10, windowId: 100, groupId: 5 };
+  const draggedOut = { id: 11, windowId: 200, groupId: -1 };
+  const owners = { id: 99, windowId: 200, groupId: -1 };
+  const popup = childTabAction({ tab: { id: 50, windowId: 300 }, openerTab: inPi, opened, agentWindow: 100, piGroupId: 5, piGroupIds: new Set([5]), sessionOf });
+  const sameWin = childTabAction({ tab: { id: 51, windowId: 100 }, openerTab: inPi, opened, agentWindow: 100, piGroupId: 5, piGroupIds: new Set([5]), sessionOf });
+  const fromDragged = childTabAction({ tab: { id: 52, windowId: 200 }, openerTab: draggedOut, opened, agentWindow: 100, piGroupId: 5, piGroupIds: new Set([5]), sessionOf });
+  const fromOwner = childTabAction({ tab: { id: 53, windowId: 200 }, openerTab: owners, opened, agentWindow: 100, piGroupId: 5, piGroupIds: new Set([5]), sessionOf });
+  const alreadyOurs = childTabAction({ tab: { id: 10, windowId: 100 }, openerTab: inPi, opened, agentWindow: 100, piGroupId: 5, piGroupIds: new Set([5]), sessionOf });
+  check('child tabs and popups opened from Pi\'s window are adopted and moved back, while tabs from the owner\'s window are untouched',
+    popup && popup.session === 'agent-a' && popup.moveToWindow === 100 && popup.group === true
+      && sameWin && sameWin.session === 'agent-a' && sameWin.moveToWindow === null && sameWin.group === true
+      && fromDragged === null && fromOwner === null && alreadyOurs === null,
+    JSON.stringify({ popup, sameWin, fromDragged, fromOwner, alreadyOurs }));
 }
 
 const failed = results.filter((r) => !r).length;

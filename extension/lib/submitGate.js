@@ -212,6 +212,8 @@ export function submitProbe(spec) {
     if (aimed.submits) { out.submits = true; out.label = aimed.label || out.label; }
     if (aimed.inFrame && !entered) out.inFrame = true;
     if (aimed.inForm) out.inForm = true;
+    if (aimed.irreversible && !out.irreversible) { out.irreversible = aimed.irreversible; out.label = aimed.label || out.label; }
+    if (aimed.formIrreversible && !out.formIrreversible) out.formIrreversible = aimed.formIrreversible;
   }
   if (!s.click) return out;
   if (!el || (s.unique && matched !== 1)) return { ...out, clicked: false };

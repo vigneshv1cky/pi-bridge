@@ -1,6 +1,6 @@
 // Pi Bridge: every tab lives in one group, inside a window that is never focused.
 import { closeTabs } from './lib/closeTabs.js';
-import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, DEFAULT_SESSION, groupTitleFor, isPiGroupTitle, groupColourFor } from './lib/tabRecord.js';
+import { createTabRecord, closeList, closeWindowRefusal, closeOneTab, pickDefaultTab, pickIdleTab, resetTabs, restoreRefusal, windowMayClose, childTabAction, DEFAULT_SESSION, groupTitleFor, isPiGroupTitle, groupColourFor } from './lib/tabRecord.js';
 import { submitProbe, submitRefusal, submittingKey, keyRefusal, heldFocus, insideFrames, IRREVERSIBLE, approvalRefusal, approvedOf } from './lib/submitGate.js';
 // the words that mark a press as one that cannot be undone, as the page-side probe takes them
 const IRREVERSIBLE_SRC = IRREVERSIBLE.map(([kind, re]) => [kind, re.source]);
@@ -238,24 +238,44 @@ async function adoptOrCreate() {
   return undefined;
 }
 
+let ensuringWindow = null;
+
 async function ensureWindow(session = DEFAULT_SESSION) {
   if (agentWindow !== undefined) {
     const w = await chrome.windows.get(agentWindow).catch(() => undefined);
     if (w) return agentWindow;
+    agentWindow = undefined;
+    keeperTabId = undefined;
   }
-  // no adoption: a window that was not opened by this worker may hold the owner's tabs
-  // 1440x950: a 1280x807 window made LinkedIn serve a skeleton instead of a feed
-  const made = await chrome.windows.create({ focused: false, type: 'normal', url: 'about:blank',
-                                             width: 1440, height: 950, left: 0, top: 0 });
-  await rememberWindow(made.id);
-  const first = made.tabs?.[0];
-  if (first?.id) { markOpened(first.id, session); if (GROUPING) await groupIt(first.id, session); }
-  return agentWindow;
+  if (ensuringWindow) return ensuringWindow;
+  ensuringWindow = (async () => {
+    // adopt an existing provable Pi window (for example after an extension reload cleared
+    // session storage) rather than spawning an extra window on the owner's desktop
+    const adopted = await adoptOrCreate();
+    if (adopted !== undefined) return adopted;
+    // 1440x950: a 1280x807 window made LinkedIn serve a skeleton instead of a feed
+    const made = await chrome.windows.create({ focused: false, type: 'normal', url: 'about:blank',
+                                               width: 1440, height: 950, left: 0, top: 0 });
+    await rememberWindow(made.id);
+    const first = made.tabs?.[0];
+    if (first?.id) { markOpened(first.id, session); if (GROUPING) await groupIt(first.id, session); }
+    return agentWindow;
+  })();
+  try { return await ensuringWindow; }
+  finally { ensuringWindow = null; }
 }
 
 const GROUPING = true;    // groups are fine: ungroup or empty them and the group is gone
+const groupQueue = new Map();
 
-async function groupIt(tabId, session = DEFAULT_SESSION) {
+function groupIt(tabId, session = DEFAULT_SESSION) {
+  const prev = groupQueue.get(session) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => groupItNow(tabId, session));
+  groupQueue.set(session, next);
+  return next.finally(() => { if (groupQueue.get(session) === next) groupQueue.delete(session); });
+}
+
+async function groupItNow(tabId, session = DEFAULT_SESSION) {
   const tab = await chrome.tabs.get(tabId);
   if (agentWindow !== undefined && tab.windowId !== agentWindow) return;   // his tabs are never grouped
   // each session's tabs in a group of its own, titled after the session
@@ -291,6 +311,7 @@ async function idleTab(session = DEFAULT_SESSION) {
 }
 
 const LOCAL_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
+const claimingBlank = new Set();
 
 async function tabFor(url, allowLocal, session = DEFAULT_SESSION) {
   // the same refusal the server makes, in case anything reaches the extension directly
@@ -300,8 +321,17 @@ async function tabFor(url, allowLocal, session = DEFAULT_SESSION) {
   const win = await ensureWindow(session);
   const mine = await chrome.tabs.query({ windowId: win });
   // a blank tab of another session's is that session's next page, not this one's
-  const blank = mine.find(t => t.id && opened.has(t.id) && sessionOf(t.id) === session && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
-  if (blank) { navFrom.set(blank.id, blank.url || 'about:blank'); await chrome.tabs.update(blank.id, { url }); return blank.id; }
+  const blank = mine.find(t => t.id && !claimingBlank.has(t.id) && opened.has(t.id) && sessionOf(t.id) === session && (t.url === 'about:blank' || t.pendingUrl === 'about:blank'));
+  if (blank) {
+    claimingBlank.add(blank.id);
+    try {
+      navFrom.set(blank.id, blank.url || 'about:blank');
+      await chrome.tabs.update(blank.id, { url });
+      return blank.id;
+    } finally {
+      claimingBlank.delete(blank.id);
+    }
+  }
   const idle = await idleTab(session);
   if (idle) { navFrom.set(idle.id, idle.url || ''); await attachForPrompts(idle.id); await chrome.tabs.update(idle.id, { url }); return idle.id; }
   const made = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
@@ -457,6 +487,22 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   if (agentWindow === undefined || windowId !== agentWindow) return;
   const mine = opened.has(tabId);
   activity.note('tab-activated', { tabId, recorded: mine, session: mine ? sessionOf(tabId) : null });
+});
+chrome.tabs.onCreated.addListener(async (tab) => {
+  if (!tab || typeof tab.id !== 'number' || typeof tab.openerTabId !== 'number') return;
+  await loadOpened();
+  await restoreWindow();
+  if (!opened.has(tab.openerTabId) || opened.has(tab.id)) return;
+  const openerTab = await chrome.tabs.get(tab.openerTabId).catch(() => null);
+  const plan = childTabAction({ tab, openerTab, opened, agentWindow, piGroupId, piGroupIds: await piGroupIdsNow(), sessionOf });
+  if (!plan) return;
+  markOpened(tab.id, plan.session);
+  if (plan.moveToWindow !== null) {
+    const dest = await chrome.windows.get(plan.moveToWindow).catch(() => null);
+    if (dest) await chrome.tabs.move(tab.id, { windowId: plan.moveToWindow, index: -1 }).catch(() => undefined);
+  }
+  if (GROUPING && plan.group) await groupIt(tab.id, plan.session).catch(() => undefined);
+  activity.note('child-tab-contained', { tabId: tab.id, openerTabId: tab.openerTabId, moved: plan.moveToWindow !== null, session: plan.session });
 });
 
 async function suppressedNotice(tabId, since, target) {
@@ -786,6 +832,19 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   paintedTabs.delete(tabId);
   navGen.delete(tabId);
+  lastUsed.delete(tabId);
+  lastInForm.delete(tabId);
+  lastClickAt.delete(tabId);
+  navFrom.delete(tabId);
+  if (tabId === keeperTabId) keeperTabId = undefined;
+  unmarkOpened(tabId);
+});
+chrome.windows.onRemoved.addListener((windowId) => {
+  if (agentWindow !== undefined && windowId === agentWindow) {
+    agentWindow = undefined;
+    keeperTabId = undefined;
+    chrome.storage.session.remove(STORE).catch(() => undefined);
+  }
 });
 
 async function waitFirstPaint(tabId) {
@@ -965,17 +1024,53 @@ async function ensureAttachedNow(tabId) {
   return true;
 }
 
-// A tab that shows a "leave site?" prompt can neither close nor navigate while nothing answers it.
-// The dialog handler answers it, but only on an attached tab, and a reload or a restart of the worker
-// drops every attachment: closing such a tab, and loading a page into it, each hung for 45 s with
-// "timeout waiting for the extension" (measured after a real reload, 2026-12-12). A reload also
-// clears the memory of which tab was used last, so every recorded tab then counts as idle and the
-// next page load may be put into one. So a tab of Pi's is attached before it is closed or navigated.
-// A tab that is not Pi's is never attached for this: the handler accepts a leave-site prompt, and on
-// the owner's tab that prompt is what protects his unsaved work. A tab that cannot be attached is
-// treated as before.
+// Neutralise beforeunload handlers in Pi-owned tabs before closing or navigating away.
+// Letting Chromium fire a beforeunload prompt — even when the debugger is attached and accepts it
+// milliseconds later — causes Chrome on macOS to activate the tab and focus Pi's window BEFORE
+// CDP receives Page.javascriptDialogOpening, pulling the owner out of full screen (observed live
+// in pi_status activity logs on both close and closeAll). Disarming beforeunload in the page's
+// main world first prevents the prompt from ever firing and avoids flashing Chrome's debugging
+// banner; attaching the debugger remains as a fallback when scripting cannot run in the tab.
+// A tab outside Pi's record is never touched: its prompt protects the owner's unsaved work.
+async function disarmBeforeUnload(id) {
+  if (!opened.has(id)) return false;
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: id, allFrames: true },
+      world: 'MAIN',
+      func: () => {
+        try { window.onbeforeunload = null; } catch {}
+        try {
+          const origPD = Event.prototype.preventDefault;
+          if (!origPD.__piDisarmed) {
+            const wrapped = function () {
+              if (this && this.type === 'beforeunload') return;
+              return origPD.apply(this, arguments);
+            };
+            wrapped.__piDisarmed = true;
+            Event.prototype.preventDefault = wrapped;
+          }
+        } catch {}
+        try {
+          Object.defineProperty(BeforeUnloadEvent.prototype, 'returnValue', {
+            configurable: true,
+            get() { return ''; },
+            set() {},
+          });
+        } catch {}
+        return true;
+      },
+    });
+    return Array.isArray(res) && res.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function attachForPrompts(id) {
-  if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => false);
+  if (!opened.has(id)) return;
+  const disarmed = await disarmBeforeUnload(id);
+  if (!disarmed && !attachedTabs.has(id)) await ensureAttached(id).catch(() => false);
 }
 
 async function removeTab(id) {
@@ -1124,25 +1219,35 @@ async function trustedKeys(tabId, text, submit) {
 }
 
 // commands that read the page a tab holds, and commands that act on it
-const SITE_READS = new Set(['media', 'style', 'find', 'metrics', 'dialogs', 'sweep', 'annotate', 'audit', 'text', 'look',
-  'screenshot', 'extract', 'waitFor', 'signedIn', 'scroll', 'handoff', 'eval']);
+const SITE_READS = new Set(['media', 'style', 'find', 'metrics', 'sweep', 'annotate', 'audit', 'text', 'look',
+  'screenshot', 'extract', 'waitFor', 'signedIn', 'scroll', 'handoff', 'eval', 'recordStart', 'watch', 'network', 'console', 'har']);
+const SITE_WATCH_READS = new Set(['network', 'console', 'har']);
 const SITE_ACTS = new Set(['upload', 'pointer', 'act', 'history', 'readSelection', 'css', 'intercept', 'click', 'type', 'press']);
 
 async function handle(cmd) {
   lastActionAt = Date.now();
   // the session a command comes from, set by the server from the caller; a name it cannot be is the default
   cmd.piSession = (typeof cmd.piSession === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(cmd.piSession)) ? cmd.piSession : DEFAULT_SESSION;
-  // the owner's site rules, judged against the address the tab holds now: a click can take a tab
-  // anywhere, so the address a command opened with proves nothing about the page it acts on
-  if (cmd.sites && (SITE_READS.has(cmd.type) || SITE_ACTS.has(cmd.type))) {
-    const kind = SITE_ACTS.has(cmd.type) || (cmd.type === 'eval' && cmd.world === 'main') ? 'act' : 'read';
-    const tid = cmd.tabId || (await lastUsedTab(cmd.piSession));
-    const tab = await chrome.tabs.get(tid).catch(() => null);
-    const no = siteRefusal({ url: tab && (tab.pendingUrl || tab.url), kind, rules: cmd.sites, ownerApproved: cmd.ownerApproved });
-    if (no) return { tabId: tid, ...no };
-  }
   await loadOpened();
   await restoreWindow();
+  // the owner's site rules, judged against the address the tab holds now: a click can take a tab
+  // anywhere, so the address a command opened with proves nothing about the page it acts on.
+  // Checked after restoring the tab record and window id so waking from idle never spawns a spare window.
+  if (cmd.sites && (SITE_READS.has(cmd.type) || SITE_ACTS.has(cmd.type)) && !(cmd.type === 'watch' && cmd.url)) {
+    const kind = SITE_ACTS.has(cmd.type) || (cmd.type === 'eval' && cmd.world === 'main') ? 'act' : 'read';
+    let tid = cmd.tabId || null;
+    if (!tid && SITE_WATCH_READS.has(cmd.type)) {
+      await restoreWatch();
+      tid = watched ? watched.tabId : null;
+    } else if (!tid) {
+      tid = await existingTab(cmd.piSession);
+    }
+    if (tid) {
+      const tab = await chrome.tabs.get(tid).catch(() => null);
+      const no = siteRefusal({ url: tab && (tab.pendingUrl || tab.url), kind, rules: cmd.sites, ownerApproved: cmd.ownerApproved });
+      if (no) return { tabId: tid, ...no };
+    }
+  }
   switch (cmd.type) {
     case 'reloadExtension': {
       // A reload ends what the worker holds in memory, so it is refused while something is
@@ -1179,17 +1284,24 @@ async function handle(cmd) {
         return { refused: 'not-my-window', tabId: id, why: 'recording needs the tab active, and that tab is not in Pi\'s window' };
       }
       await chrome.tabs.update(id, { active: true }).catch(() => undefined);
-      recording = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now(), piSession: cmd.piSession };
+      const rec = { tabId: id, session: cmd.session || ('rec-' + Date.now()), frames: 0, startedAt: Date.now(), piSession: cmd.piSession };
+      recording = rec;
       own(id, 'record');
-      await withDebugger(id, async (target) => {
-        await cdp(target, 'Page.enable');
-        await cdp(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
-        await cdp(target, 'Page.startScreencast', {
-          format: 'jpeg', quality: cmd.quality || 70,
-          maxWidth: cmd.width || 1280, maxHeight: cmd.height || 800,
-          everyNthFrame: 1,
+      try {
+        await withDebugger(id, async (target) => {
+          await cdp(target, 'Page.enable');
+          await cdp(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
+          await cdp(target, 'Page.startScreencast', {
+            format: 'jpeg', quality: cmd.quality || 70,
+            maxWidth: cmd.width || 1280, maxHeight: cmd.height || 800,
+            everyNthFrame: 1,
+          });
         });
-      });
+      } catch (e) {
+        if (recording === rec) recording = null;
+        await release(id, 'record');
+        throw e;
+      }
       return { ok: true, tabId: id, session: recording.session, startedAt: recording.startedAt };
     }
     case 'recordStop': {
@@ -1309,20 +1421,31 @@ async function handle(cmd) {
     case 'watch': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
       if (watched) return { ok: false, why: 'already watching tab ' + watched.tabId, tabId: watched.tabId };
-      watched = { tabId: id, requests: [], console: [], errors: [], bodies: new Map(), piSession: cmd.piSession };
+      const nextWatch = { tabId: id, requests: [], console: [], errors: [], bodies: new Map(), piSession: cmd.piSession };
+      watched = nextWatch;
       own(id, 'watch');
       // through withDebugger, so an attachment the click path already holds is reused
-      await withDebugger(id, async (target) => {
-        for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
-          await cdp(target, domain).catch(() => undefined);
+      try {
+        await withDebugger(id, async (target) => {
+          for (const domain of ['Network.enable', 'Runtime.enable', 'Log.enable']) {
+            await cdp(target, domain).catch(() => undefined);
+          }
+        });
+      } catch (e) {
+        if (watched === nextWatch) {
+          watched = null;
+          await chrome.storage.session.remove(WATCH_STORE).catch(() => undefined);
         }
-      });
+        await release(id, 'watch');
+        throw e;
+      }
       // watching and loading in one call: a buffer only fills from the moment it starts
       if (cmd.url) {
         // the url loads either way; the tab is brought to the front only when it is Pi's, since
         // activating is what puts a tab on screen and no tab outside Pi's window is ours to raise
         const watchTab = await chrome.tabs.get(id).catch(() => null);
         const mine = agentWindow !== undefined && !!watchTab && watchTab.windowId === agentWindow;
+        await attachForPrompts(id);
         await chrome.tabs.update(id, { url: cmd.url, active: mine }).catch(() => undefined);
         const until = Date.now() + (cmd.timeout || 15000);
         while (Date.now() < until) {
@@ -1896,6 +2019,7 @@ async function handle(cmd) {
         if (index < 0 || index >= entries.length) {
           return { ok: false, why: 'no such history entry', index: h.currentIndex, total: entries.length };
         }
+        await disarmBeforeUnload(id);
         await cdp(target, 'Page.navigateToHistoryEntry', { entryId: entries[index].id });
         return { ok: true, movedTo: entries[index].url, index, total: entries.length };
       }, { retry: false }).catch((e) => ({ ok: false, why: String(e.message || e) }));
@@ -2350,9 +2474,12 @@ async function handle(cmd) {
         // pressed in one turn of the page: a walk that pressed a submit sent it once per page
         const next = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.nextSelector, click: true, approved: approvedOf(cmd),
           enabledOnly: true, confirm: cmd.confirm === true }]).catch(() => null);
-        if (next && next.clicked !== true && !next.disabled && (next.submits || next.inFrame)) {
+        if (next && next.clicked !== true && !next.disabled && (next.submits || next.inFrame || next.irreversible)) {
           lastUsed.set(id, Date.now());
-          return { tabId: id, pages, count: rows.length, rows: rows.slice(0, cmd.limit || 300), ...submitRefusal(next, cmd.nextSelector) };
+          const refusal = (cmd.confirm !== true ? submitRefusal(next, cmd.nextSelector) : null)
+            || (!approvedOf(cmd) ? approvalRefusal(next, cmd.nextSelector) : null)
+            || submitRefusal(next, cmd.nextSelector);
+          return { tabId: id, pages, count: rows.length, rows: rows.slice(0, cmd.limit || 300), ...refusal };
         }
         if (!next || next.clicked !== true) break;
         // the swap usually lands in a tenth of the old fixed wait, and on a slow page it
@@ -2892,16 +3019,26 @@ async function handle(cmd) {
           if (withNode.length === 1) {
             const only = withNode[0];
             // the tree reaches controls the document's selectors cannot, inside shadow roots and
-            // frames, so the node itself is asked whether a press would submit a form
-            if (cmd.confirm !== true) {
+            // frames, so the node itself is asked whether a press would submit a form or cannot be undone
+            if (!approvedOf(cmd)) {
               const facts = await withDebugger(id, (target) => nodeProbe(target, only.backendNodeId)).catch(() => null);
-              const no = submitRefusal(facts, only.name);
-              if (no) return { tabId: id, ...no, where: 'accessibility tree' };
+              if (cmd.confirm !== true) {
+                const no = submitRefusal(facts, only.name);
+                if (no) return { tabId: id, ...no, where: 'accessibility tree' };
+              }
+              const irreversible = approvalRefusal(facts, only.name);
+              if (irreversible) return { tabId: id, ...irreversible, where: 'accessibility tree' };
             }
             // the element is clicked for real, so a retry would click it a second time
             const since = Date.now();
-            await withDebugger(id, (target) => clickNode(target, only.backendNodeId), { retry: false }).catch(() => undefined);
+            let why;
+            const clicked = await withDebugger(id, (target) => clickNode(target, only.backendNodeId), { retry: false })
+              .catch((e) => { why = String((e && e.message) || e); return false; });
             lastUsed.set(id, Date.now());
+            if (clicked !== true) {
+              return { tabId: id, ok: false, matched: 1, what: only.name, role: only.role, trusted: false,
+                       why: why || 'the click through the accessibility tree did not happen' };
+            }
             return { tabId: id, matched: 1, clicked: only.name, role: only.role, trusted: false,
                      note: 'clicked through the accessibility tree, in whichever frame holds it', ...(await suppressedNotice(id, since)) };
           }
@@ -2923,7 +3060,9 @@ async function handle(cmd) {
               .then((r) => (r && r[0] && r[0].result) || null).catch(() => null);
             lastUsed.set(id, Date.now());
             if (!done || done.clicked !== true) {
-              const no = submitRefusal(done, f.result.label);
+              const no = (cmd.confirm !== true ? submitRefusal(done, f.result.label) : null)
+                || (!approvedOf(cmd) ? approvalRefusal(done, f.result.label) : null)
+                || submitRefusal(done, f.result.label);
               if (no) return { tabId: id, ...no, where: 'frame ' + f.frameId };
               return { tabId: id, ok: false, matched: done ? done.matched : 0, where: 'frame ' + f.frameId, why: 'the control was not pressed' };
             }
@@ -2970,7 +3109,9 @@ async function handle(cmd) {
             .then((r) => (r && r[0] && r[0].result) || null).catch(() => null);
           lastUsed.set(id, Date.now());
           if (!done || done.clicked !== true) {
-            const no = submitRefusal(done, cmd.selector);
+            const no = (cmd.confirm !== true ? submitRefusal(done, cmd.selector) : null)
+              || (!approvedOf(cmd) ? approvalRefusal(done, cmd.selector) : null)
+              || submitRefusal(done, cmd.selector);
             if (no) return { tabId: id, ...no, where: 'frame ' + hit.frameId };
             return { tabId: id, ok: false, matched: done ? done.matched : 0, where: 'frame ' + hit.frameId, why: 'the control was not pressed' };
           }
@@ -2997,9 +3138,11 @@ async function handle(cmd) {
       if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => undefined);
       const since = Date.now();
       const hit = await run(id, submitProbe, [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector, click: true, unique: true,
-        confirm: cmd.confirm === true }]).catch(() => null);
+        confirm: cmd.confirm === true, approved: approvedOf(cmd) }]).catch(() => null);
       if (!hit || hit.clicked !== true) {
-        const no = submitRefusal(hit, cmd.selector);
+        const no = (cmd.confirm !== true ? submitRefusal(hit, cmd.selector) : null)
+          || (!approvedOf(cmd) ? approvalRefusal(hit, cmd.selector) : null)
+          || submitRefusal(hit, cmd.selector);
         if (no) return { tabId: id, ...no };
         return { tabId: id, ok: false, matched: hit ? hit.matched : 0, why: 'the control was not pressed' };
       }
@@ -3164,14 +3307,35 @@ async function handle(cmd) {
                      ...(all ? { session: sessionOf(t.id), group: groupTitles.get(t.groupId) || null } : {}) })) };
     }
     case 'close': {
+      // Removing the last tab in Pi's window directly via tabs.remove tears down the window inside
+      // Chrome, which fires window-focused on macOS and can save the tab group. Mirror closeAll:
+      // place a blank keeper tab first so tabs.remove never closes the window, then remove the
+      // window cleanly if nothing else remains.
+      const mayClose = !!cmd.tabId && (opened.has(cmd.tabId) || (cmd.force === true && cmd.confirm === true));
+      let tempKeeper = null;
+      if (mayClose && agentWindow !== undefined) {
+        const winTabs = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
+        if (winTabs.length === 1 && winTabs[0].id === cmd.tabId) {
+          tempKeeper = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: agentWindow }).catch(() => null);
+          if (tempKeeper && typeof tempKeeper.id === 'number') keeperTabId = tempKeeper.id;
+        }
+      }
       // the record check, the force-and-confirm override and the refused-close rule are in
       // lib/tabRecord.js, where they are tested
       const reply = await closeOneTab(cmd.tabId, { opened, force: cmd.force, confirm: cmd.confirm,
-        ungroup: (id) => chrome.tabs.ungroup([id]), remove: (id) => removeTab(id), unmark: (id) => unmarkOpened(id) });
-      // a window the close left empty goes too
-      if (reply.closed !== undefined && agentWindow !== undefined && opened.size === 0) {
+        ungroup: async (id) => { await chrome.tabs.ungroup([id]); if (tempKeeper) await new Promise((r) => setTimeout(r, 150)); },
+        remove: (id) => removeTab(id), unmark: (id) => unmarkOpened(id) });
+      if (reply.closed !== undefined && agentWindow !== undefined) {
         const left = await chrome.tabs.query({ windowId: agentWindow }).catch(() => []);
-        if (!left.length) { await chrome.windows.remove(agentWindow).catch(() => undefined); agentWindow = undefined; keeperTabId = undefined; }
+        const groupsLeft = (await chrome.tabGroups.query({ windowId: agentWindow }).catch(() => [])).length;
+        const onlyKeeper = left.length === 0 || (tempKeeper && left.length === 1 && left[0].id === tempKeeper.id);
+        if (onlyKeeper && !groupsLeft) {
+          await chrome.windows.remove(agentWindow).catch(() => undefined);
+          agentWindow = undefined; keeperTabId = undefined;
+        }
+      } else if (tempKeeper && typeof tempKeeper.id === 'number') {
+        await chrome.tabs.remove(tempKeeper.id).catch(() => undefined);
+        if (keeperTabId === tempKeeper.id) keeperTabId = undefined;
       }
       return reply;
     }
@@ -3270,6 +3434,15 @@ async function handle(cmd) {
 // the ids of every group titled Pi: proof of ownership only for a tab that is in the record too
 async function piGroupIdsNow() {
   return new Set((await piGroups()).map((g) => g.id));
+}
+
+async function existingTab(session = DEFAULT_SESSION) {
+  const everyTab = await chrome.tabs.query({}).catch(() => []);
+  const best = pickDefaultTab({ lastUsed, opened, tabs: everyTab, agentWindow, piGroupId, piGroupIds: await piGroupIdsNow(), session, sessionOf });
+  if (best) return best;
+  if (agentWindow === undefined) return null;
+  const own = everyTab.find((t) => t.id && t.windowId === agentWindow && opened.has(t.id) && sessionOf(t.id) === session);
+  return own ? own.id : null;
 }
 
 async function lastUsedTab(session = DEFAULT_SESSION) {

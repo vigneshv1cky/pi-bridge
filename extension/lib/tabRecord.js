@@ -236,3 +236,17 @@ export function closeList({ tracked = [], groupTabs = [], keeperTabId, tabs = []
   }
   return { close, spared };
 }
+
+// What to do when a page opens a child tab or a popup window. A tab opened by a Pi tab that still
+// sits in Pi's window or a Pi group belongs to that opener's session: if Chrome placed it in a
+// popup window or in the owner's window, it is moved into Pi's window so the popup collapses and
+// nothing is stranded outside the record. A tab opened from the owner's own window — including from
+// a recorded tab the owner moved into his own window — is never touched.
+export function childTabAction({ tab, openerTab, opened, agentWindow, piGroupId, piGroupIds, sessionOf }) {
+  if (!tab || typeof tab.id !== 'number' || !openerTab || typeof openerTab.id !== 'number') return null;
+  if (!opened || opened.has(tab.id) || !opened.has(openerTab.id)) return null;
+  if (!inPis(openerTab, { agentWindow, piGroupId, piGroupIds })) return null;
+  const session = sessionOf ? sessionOf(openerTab.id) : DEFAULT_SESSION;
+  const moveToWindow = (agentWindow !== undefined && tab.windowId !== agentWindow) ? agentWindow : null;
+  return { session, moveToWindow, group: true };
+}
