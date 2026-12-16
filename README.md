@@ -403,7 +403,7 @@ The token is never accepted in the url: `?token=` is answered 400 so it cannot l
 - Owner approval for irreversible presses and ask-first sites is enforced by convention in chat rather than by a separate pop-up dialog, so a misled agent could still supply `ownerApproved` without asking.
 - Irreversible control labels are matched in English only (outside forms that contain card fields).
 - Pattern-based hostile-page scanning catches blunt instructions and disguised spellings, not persuasive wording in visible text or standard labels (see the `test/injection.mjs` counts under Testing).
-- Inside one Pi session, direct MCP calls (`agent-<pid>`) and shell-helper calls (`pb`, using `PI_SESSION_ID`) run as two separate bridge sessions with separate tab groups because Pi does not pass its session id to MCP server subprocesses.
+- Inside one Pi session, direct MCP calls (`mcp-<hex>` over Streamable HTTP, or `agent-<pid>` over stdio) and shell-helper calls (`pb`, using `PI_SESSION_ID`) run as two separate bridge sessions with separate tab groups because Pi does not pass its session id to MCP connections.
 - The body mirror keeps fifty entries; a very long session still loses the oldest.
 - A click inside a frame whose offset cannot be resolved falls back to an untrusted click.
 - The tab record is discarded when Chrome starts. An extension that is disabled across a restart and enabled later misses that start: close-all still leaves anything outside Pi's window, but a close by explicit tab number trusts the record.
