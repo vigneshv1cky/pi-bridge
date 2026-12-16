@@ -590,6 +590,52 @@ const smoothTopVal = (await call('pi_eval', { tabId: tallTab, code: 'document.ge
 check('role-and-name click far below fold on a scroll-behavior:smooth page lands immediately',
   !smoothTopClick.isError && smoothTopVal === 'HOST_CLICKED',
   JSON.stringify({ click: smoothTopClick.raw, text: smoothTopVal }));
+
+// Scrollable modal container (window.scrollY stays 0), exact accessibility-name matching, and
+// navigate reload/reuse options.
+extraPages.set('/modal-exact.html', `<!doctype html><html><body style="margin:0;overflow:hidden">
+<div id="modal" style="position:fixed;top:40px;left:40px;width:360px;height:220px;overflow-y:auto;border:2px solid #333">
+  <div style="height:1200px">Modal spacer</div>
+  <button id="m-act" type="button" onclick="this.textContent='MODAL_ACT_OK'" style="padding:10px">Modal Action</button>
+  <button id="m-sel" type="button" onclick="this.textContent='MODAL_SEL_OK'" style="padding:10px">Modal Selector</button>
+</div>
+<button id="b1" type="button" onclick="this.textContent='EXACT_HIT'">Archive</button>
+<button id="b2" type="button">Archived</button>
+<button id="b3" type="button">Save as unarchived</button>
+<div id="spa-state">FRESH</div>
+<button id="mutate" type="button" onclick="document.getElementById('spa-state').textContent='STALE'">Mutate</button>
+</body></html>`);
+const mNav = await call('pi_navigate', { url: base + 'modal-exact.html', wait: 'complete' });
+const mTab = mNav.raw.tabId;
+// 1. Exact vs substring matching on accessibility lookup and act
+const subFind = await call('pi_find', { role: 'button', name: 'Archive', tabId: mTab });
+const exFind = await call('pi_find', { role: 'button', name: 'Archive', exact: true, tabId: mTab });
+const exAct = await call('pi_act', { role: 'button', name: 'Archive', exact: true, action: 'click', tabId: mTab });
+const exText = (await call('pi_eval', { tabId: mTab, code: 'document.getElementById("b1").textContent' })).raw.value;
+check('exact: true on find and act distinguishes a label from longer labels containing it',
+  subFind.raw.count === 3 && exFind.raw.count === 1 && !exAct.isError && exText === 'EXACT_HIT',
+  JSON.stringify({ sub: subFind.raw.count, exact: exFind.raw.count, act: exAct.text.slice(0, 80), text: exText }));
+// 2. Scrollable modal container (window.scrollY === 0): both act and selector click scroll the modal and land
+const mAct = await call('pi_act', { role: 'button', name: 'Modal Action', exact: true, action: 'click', tabId: mTab });
+const mSel = await call('pi_click', { selector: '#m-sel', tabId: mTab });
+const mVals = (await call('pi_eval', { tabId: mTab, code: '({a: document.getElementById("m-act").textContent, s: document.getElementById("m-sel").textContent, top: document.getElementById("modal").scrollTop})' })).raw.value || {};
+check('role-and-name act and selector click scroll a scrollable modal container and land on first attempt',
+  !mAct.isError && !mSel.isError && mVals.a === 'MODAL_ACT_OK' && mVals.s === 'MODAL_SEL_OK' && mVals.top > 900,
+  JSON.stringify({ mAct: mAct.text.slice(0, 80), mSel: mSel.text.slice(0, 80), mVals }));
+// 3. Navigate reload: true resets stale SPA state in place; reuse: false opens a fresh tab
+await call('pi_click', { selector: '#mutate', tabId: mTab });
+const reusedStale = await call('pi_navigate', { url: base + 'modal-exact.html' });
+const staleVal = (await call('pi_eval', { tabId: mTab, code: 'document.getElementById("spa-state").textContent' })).raw.value;
+const reloadedNav = await call('pi_navigate', { url: base + 'modal-exact.html', reload: true });
+const freshVal = (await call('pi_eval', { tabId: mTab, code: 'document.getElementById("spa-state").textContent' })).raw.value;
+const freshTabNav = await call('pi_navigate', { url: base + 'modal-exact.html', reuse: false });
+check('navigate reload: true reloads the same tab in place and reuse: false opens a fresh tab',
+  reusedStale.raw.tabId === mTab && reusedStale.raw.state === 'reused' && staleVal === 'STALE'
+    && reloadedNav.raw.tabId === mTab && reloadedNav.raw.reloaded === true && freshVal === 'FRESH'
+    && freshTabNav.raw.tabId && freshTabNav.raw.tabId !== mTab,
+  JSON.stringify({ reused: reusedStale.raw, staleVal, reloaded: reloadedNav.raw, freshVal, freshTab: freshTabNav.raw }));
+await call('pi_close', { tabId: mTab });
+if (freshTabNav.raw && freshTabNav.raw.tabId) await call('pi_close', { tabId: freshTabNav.raw.tabId });
 // ---- end a press aimed at a frame ----
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident

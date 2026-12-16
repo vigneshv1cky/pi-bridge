@@ -346,7 +346,7 @@ async function idleTab(session = DEFAULT_SESSION) {
 const LOCAL_SCHEME = /^(file|javascript|data|view-source|chrome|chrome-extension):/i;
 const claimingBlank = new Set();
 
-async function tabFor(url, allowLocal, session = DEFAULT_SESSION) {
+async function tabFor(url, allowLocal, session = DEFAULT_SESSION, { reuse = true } = {}) {
   // the same refusal the server makes, in case anything reaches the extension directly
   // a deliberate exception is passed down as allowLocal; anything else is refused here too
   if (allowLocal !== true && LOCAL_SCHEME.test(String(url || '').trim())) throw new Error('that scheme reaches local files or runs script');
@@ -365,7 +365,7 @@ async function tabFor(url, allowLocal, session = DEFAULT_SESSION) {
       claimingBlank.delete(blank.id);
     }
   }
-  const idle = await idleTab(session);
+  const idle = reuse ? await idleTab(session) : undefined;
   if (idle) { navFrom.set(idle.id, idle.url || ''); await attachForPrompts(idle.id); await chrome.tabs.update(idle.id, { url }); return idle.id; }
   const made = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: win });
   navFrom.set(made.id, 'about:blank');
@@ -725,8 +725,8 @@ async function axMatches(target, spec) {
       .catch(() => ({ nodes: [] }));
     nodes = nodes.concat((got.nodes || []).map((nd) => ({ ...nd, piFrame: frameId, piSessionId: sessionId, piFrameUrl: frameUrl })));
   }
-  const wantName = String(spec.name || '').toLowerCase();
-  const wantRole = String(spec.role || '').toLowerCase();
+  const wantName = String(spec.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const wantRole = String(spec.role || '').trim().toLowerCase();
   const hits = [];
   for (const n of nodes || []) {
     if (n.ignored) continue;
@@ -737,7 +737,10 @@ async function axMatches(target, spec) {
     // makes every labelled input ambiguous when searching for role: "textbox"
     if (role === 'inlinetextbox' && wantRole !== 'inlinetextbox') continue;
     if (wantRole && !role.includes(wantRole)) continue;
-    if (wantName && !name.toLowerCase().includes(wantName)) continue;
+    if (wantName) {
+      const normName = name.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (spec.exact === true ? normName !== wantName : !normName.includes(wantName)) continue;
+    }
     hits.push({ role, name: name.slice(0, 90), backendNodeId: n.backendDOMNodeId, frameId: n.piFrame || null,
                 ...(n.piSessionId ? { sessionId: n.piSessionId } : {}),
                 ...(n.piFrameUrl ? { frameUrl: n.piFrameUrl } : {}),
@@ -756,8 +759,10 @@ async function axMatches(target, spec) {
         functionDeclaration: `async function(doScroll){
           if (doScroll) {
             const x0 = window.scrollX, y0 = window.scrollY;
+            const r0 = this.getBoundingClientRect();
             this.scrollIntoView({block:"center",inline:"center",behavior:"instant"});
-            if (window.scrollX !== x0 || window.scrollY !== y0) {
+            const r1 = this.getBoundingClientRect();
+            if (window.scrollX !== x0 || window.scrollY !== y0 || Math.abs(r1.top - r0.top) > 1 || Math.abs(r1.left - r0.left) > 1) {
               await Promise.race([new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))), new Promise((res) => setTimeout(res, 100))]);
             }
           }
@@ -2829,13 +2834,36 @@ async function handle(cmd) {
         const titleW = (await chrome.tabs.get(watched.tabId).catch(() => ({}))).title;
         return { tabId: watched.tabId, state: stateW, chars: charsW, title: titleW, watched: true };
       }
-      if (cmd.reuse !== false && agentWindow !== undefined) {
+      if ((cmd.reuse !== false || cmd.reload === true) && agentWindow !== undefined) {
         const want = norm(cmd.url);
         const same = (await chrome.tabs.query({ windowId: agentWindow }))
           .find((t) => t.id && opened.has(t.id) && sessionOf(t.id) === cmd.piSession && norm(t.url || '') === want);
-        if (same) { lastUsed.set(same.id, Date.now()); return { tabId: same.id, state: 'reused', title: same.title }; }
+        if (same && cmd.reload === true) {
+          const deadline = cmd.timeout || 15000;
+          await attachForPrompts(same.id);
+          const reloaded = new Promise((resolve) => {
+            let done = false;
+            let sawLoading = false;
+            const finish = (s2) => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(onUpdate); clearTimeout(timer); resolve(s2); } };
+            const onUpdate = (tabId, info) => {
+              if (tabId !== same.id) return;
+              if (info.status === 'loading') { sawLoading = true; if ((cmd.wait || 'interactive') === 'loading') finish('committed'); }
+              if (info.status === 'complete' && sawLoading) finish('complete');
+            };
+            chrome.tabs.onUpdated.addListener(onUpdate);
+            const timer = setTimeout(() => finish('timeout'), deadline);
+          });
+          await chrome.tabs.reload(same.id);
+          const stateR = await reloaded;
+          const charsR = await run(same.id, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
+          lastUsed.set(same.id, Date.now());
+          const finalR = await chrome.tabs.get(same.id).catch(() => ({}));
+          const capR = await checkCaptcha(same.id).catch(() => null);
+          return { tabId: same.id, state: stateR, reloaded: true, chars: charsR, title: finalR.title, url: finalR.url, ...captchaHint(capR) };
+        }
+        if (same && cmd.reuse !== false) { lastUsed.set(same.id, Date.now()); return { tabId: same.id, state: 'reused', title: same.title }; }
       }
-      const id = await tabFor(cmd.url, cmd.allowLocal === true, cmd.piSession);
+      const id = await tabFor(cmd.url, cmd.allowLocal === true, cmd.piSession, { reuse: cmd.reuse !== false });
       const want = cmd.wait || 'interactive';
       const deadline = cmd.timeout || 15000;
       // the browser says when the tab is done; polling injected script costs a round trip
@@ -2957,10 +2985,15 @@ async function handle(cmd) {
         return { tabId: id, refused: 'submit', why: 'this call would submit the form', fix: 'call again with confirm: true' };
       }
       if (cmd.trusted !== false && (cmd.submit || cmd.trusted)) {
-        const rect = await run(id, (spec) => {
+        const rect = await run(id, async (spec) => {
           const el = document.querySelector(spec.selector);
           if (!el) return null;
+          const r0 = el.getBoundingClientRect();
           el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const r1 = el.getBoundingClientRect();
+          if (Math.abs(r1.top - r0.top) > 1 || Math.abs(r1.left - r0.left) > 1) {
+            await Promise.race([new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))), new Promise((res) => setTimeout(res, 100))]);
+          }
           const r = el.getBoundingClientRect();
           return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, bottom: r.bottom, vh: window.innerHeight };
         }, [cmd]).catch(() => null);
@@ -3316,7 +3349,7 @@ async function handle(cmd) {
       // text=... clicks the one element whose visible label matches, for buttons with no id
       if ((cmd.selector || '').startsWith('text=')) {
         const want = cmd.selector.slice(5).trim();
-        const hit = await run(id, (spec) => {
+        const hit = await run(id, async (spec) => {
           const label = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || '')
             .replace(/\s+/g, ' ').trim().toLowerCase();
           const all = [...document.querySelectorAll('button, a, [role=button], label, li, td, span, div, input[type=submit], input[type=button]')];
@@ -3342,7 +3375,12 @@ async function handle(cmd) {
           const forId = el.getAttribute && el.getAttribute('for');
           const input = forId ? document.getElementById(forId) : el.querySelector('input[type=radio], input[type=checkbox]');
           const target = input || el;
+          const r0 = target.getBoundingClientRect();
           target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          const r1 = target.getBoundingClientRect();
+          if (Math.abs(r1.top - r0.top) > 1 || Math.abs(r1.left - r0.left) > 1) {
+            await Promise.race([new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))), new Promise((res) => setTimeout(res, 100))]);
+          }
           const r = target.getBoundingClientRect();
           const box = r.width && r.height ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
           // the press lands at the centre of this box, so the page is asked what holds that
@@ -3441,11 +3479,16 @@ async function handle(cmd) {
       }
       // Trusted first: debugger mouse events, which frameworks like Ember honour.
       // A scripted el.click() has isTrusted false and no pointerdown, so rich lists ignore it.
-      const found = await run(id, (sel) => {
+      const found = await run(id, async (sel) => {
         const els = [...document.querySelectorAll(sel)];
         if (els.length !== 1) return { matched: els.length };
         const el = els[0];
+        const r0 = el.getBoundingClientRect();
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        const r1 = el.getBoundingClientRect();
+        if (Math.abs(r1.top - r0.top) > 1 || Math.abs(r1.left - r0.left) > 1) {
+          await Promise.race([new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))), new Promise((res) => setTimeout(res, 100))]);
+        }
         const r = el.getBoundingClientRect();
         if (!r.width || !r.height) return { matched: 1, box: null };
         return { matched: 1, inForm: !!el.form, box: { x: r.x, y: r.y, width: r.width, height: r.height } };

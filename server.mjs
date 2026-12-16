@@ -218,7 +218,9 @@ function send(command, deadline) {
 const TOOLS = [
   { name: 'pi_navigate', description: 'Open a URL in its own window without taking focus. Reuses an idle tab when one is free, though what that reuse saves is unmeasured: the benchmark navigates to a distinct URL every time, so the shortcut is never timed.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' },
-      wait: { type: 'string', enum: ['loading', 'interactive', 'complete'], description: 'loading returns as soon as the request is committed, which is enough for reading text' } }, required: ['url'] } },
+      wait: { type: 'string', enum: ['loading', 'interactive', 'complete'], description: 'loading returns as soon as the request is committed, which is enough for reading text' },
+      reuse: { type: 'boolean', description: 'false opens a fresh tab instead of returning an already-open tab on the same URL' },
+      reload: { type: 'boolean', description: 'true reloads an already-open tab on the same URL in place instead of keeping its existing DOM state' } }, required: ['url'] } },
   { name: 'pi_reload', description: 'Reload the Pi Bridge extension from its files on disk, so a change to extension/ takes effect without anyone at chrome://extensions. Waits for the new worker to connect and reports whether it started after the request and runs the build on disk. A reload ends every attachment, and any watch, recording, interception rule or armed upload: with one of those active it needs force as well as confirm.',
     inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' }, force: { type: 'boolean' },
       timeoutMs: { type: 'number', description: 'how long to wait for the new worker, 20000 by default, between 3000 and 60000' } } } },
@@ -373,11 +375,13 @@ const TOOLS = [
   { name: 'pi_find', description: 'Find controls by role and name from the accessibility tree, with a box for each: "button" and "Next" instead of a CSS selector. Works on apps whose markup is generated at runtime, where selectors match nothing. Reports how many matched, so an ambiguous name is visible before anything is clicked.',
     inputSchema: { type: 'object', properties: {
       role: { type: 'string', description: 'button, link, textbox, checkbox, slider, menuitem, tab' },
-      name: { type: 'string', description: 'visible label, matched case-insensitively as a substring' },
+      name: { type: 'string', description: 'visible label, matched case-insensitively as a substring (or exact with exact: true)' },
+      exact: { type: 'boolean', description: 'match the trimmed accessible name exactly (case-insensitive) instead of by substring' },
       limit: { type: 'number' }, tabId: { type: 'number' } } } },
   { name: 'pi_act', description: 'Act on the one control whose role and name match: click, or type into it with confirm. Refuses when more than one matches and lists the candidates, so a wrong click comes back as a question rather than a mistake.',
     inputSchema: { type: 'object', properties: {
       role: { type: 'string' }, name: { type: 'string' },
+      exact: { type: 'boolean', description: 'match the trimmed accessible name exactly (case-insensitive) instead of by substring' },
       action: { type: 'string', enum: ['click', 'type'] }, text: { type: 'string' },
       confirm: { type: 'boolean', description: 'required to type into a control, since typing can submit it' },
       tabId: { type: 'number' } }, required: ['role', 'name'] } },
