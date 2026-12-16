@@ -751,19 +751,30 @@ async function axMatches(target, spec) {
     try {
       const { object } = await cdp(t, 'DOM.resolveNode', { backendNodeId: h.backendNodeId }, 3000);
       const { result } = await cdp(t, 'Runtime.callFunctionOn', {
-        objectId: object.objectId, returnByValue: true,
-        functionDeclaration: 'function(){ this.scrollIntoView({block:"center",inline:"center"}); const r=this.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; }',
+        objectId: object.objectId, returnByValue: true, awaitPromise: true,
+        arguments: [{ value: spec.scroll === true }],
+        functionDeclaration: `async function(doScroll){
+          if (doScroll) {
+            const x0 = window.scrollX, y0 = window.scrollY;
+            this.scrollIntoView({block:"center",inline:"center",behavior:"instant"});
+            if (window.scrollX !== x0 || window.scrollY !== y0) {
+              await Promise.race([new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))), new Promise((res) => setTimeout(res, 100))]);
+            }
+          }
+          const r = this.getBoundingClientRect();
+          return {x:r.x,y:r.y,w:r.width,h:r.height,vw:window.innerWidth||0,vh:window.innerHeight||0};
+        }`,
       }, 3000);
       const box = result && result.value;
-      if (box && box.w && box.h) h.box = { x: box.x, y: box.y, width: box.w, height: box.h };
+      if (box && box.w && box.h) h.box = { x: box.x, y: box.y, width: box.w, height: box.h, vw: box.vw, vh: box.vh };
       await cdp(t, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
     } catch { /* a node without a box is reported without one */ }
   }
   return hits;
 }
 
-async function frameOffset(target, frameId) {
-  if (!frameId) return { x: 0, y: 0, depth: 0 };
+async function frameOffset(target, frameId, localPoint = null) {
+  if (!frameId) return { x: 0, y: 0, depth: 0, point: localPoint || { x: 0, y: 0 }, inViewport: true };
   const parentOf = new Map();
   const sessionOfFrame = new Map();
   const walk = (node, parent, sessionId) => {
@@ -782,7 +793,10 @@ async function frameOffset(target, frameId) {
       walk(childTree && childTree.frameTree, null, sessionId);
     }
   }
+  let curX = localPoint ? Number(localPoint.x || 0) : 0;
+  let curY = localPoint ? Number(localPoint.y || 0) : 0;
   let x = 0, y = 0, depth = 0, id = frameId;
+  let lastVw = 0, lastVh = 0;
   const visited = new Set();
   while (parentOf.has(id) && !visited.has(id)) {
     visited.add(id);
@@ -794,8 +808,51 @@ async function frameOffset(target, frameId) {
     try {
       const { object } = await cdp(parentTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, 3000);
       try {
-        const r = await cdp(parentTarget, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
-          functionDeclaration: 'function(){ let r=this.getBoundingClientRect(); if(r.bottom<0||r.top>window.innerHeight){ this.scrollIntoView({block:"center",inline:"center"}); r=this.getBoundingClientRect(); } return {x:r.x,y:r.y,bx:this.clientLeft||0,by:this.clientTop||0}; }' }, 3000);
+        const r = await cdp(parentTarget, 'Runtime.callFunctionOn', {
+          objectId: object.objectId,
+          returnByValue: true,
+          awaitPromise: true,
+          arguments: [{ value: { cx: curX, cy: curY, scroll: !!localPoint } }],
+          functionDeclaration: `async function(pt) {
+            const measure = () => {
+              const r = this.getBoundingClientRect();
+              return { x: r.x, y: r.y, bx: this.clientLeft || 0, by: this.clientTop || 0,
+                       vw: window.innerWidth || document.documentElement.clientWidth || 0,
+                       vh: window.innerHeight || document.documentElement.clientHeight || 0 };
+            };
+            let m = measure();
+            if (pt && pt.scroll) {
+              const tx = m.x + m.bx + pt.cx;
+              const ty = m.y + m.by + pt.cy;
+              const outY = m.vh > 0 && (ty < 4 || ty > m.vh - 4);
+              const outX = m.vw > 0 && (tx < 4 || tx > m.vw - 4);
+              if (outY || outX) {
+                let moved = false;
+                let dx = outX ? Math.round(tx - m.vw / 2) : 0;
+                let dy = outY ? Math.round(ty - m.vh / 2) : 0;
+                for (let p = this.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+                  const cs = getComputedStyle(p);
+                  if (dy && /(auto|scroll)/.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 2) {
+                    const before = p.scrollTop; p.scrollTop += dy; const d = p.scrollTop - before; dy -= d; if (d) moved = true;
+                  }
+                  if (dx && /(auto|scroll)/.test(cs.overflowX) && p.scrollWidth > p.clientWidth + 2) {
+                    const before = p.scrollLeft; p.scrollLeft += dx; const d = p.scrollLeft - before; dx -= d; if (d) moved = true;
+                  }
+                }
+                if (dx || dy) {
+                  const x0 = window.scrollX, y0 = window.scrollY;
+                  window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+                  if (window.scrollX !== x0 || window.scrollY !== y0) moved = true;
+                }
+                if (moved) {
+                  await Promise.race([new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))), new Promise((res) => setTimeout(res, 100))]);
+                }
+                m = measure();
+              }
+            }
+            return m;
+          }`,
+        }, 3000);
         rect = (r && r.result && r.result.value) || null;
       } finally {
         await cdp(parentTarget, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
@@ -804,10 +861,15 @@ async function frameOffset(target, frameId) {
     if (!rect) return null;
     x += rect.x + (rect.bx || 0);
     y += rect.y + (rect.by || 0);
+    curX = rect.x + (rect.bx || 0) + curX;
+    curY = rect.y + (rect.by || 0) + curY;
+    lastVw = rect.vw || 0;
+    lastVh = rect.vh || 0;
     depth++;
     id = parentId;
   }
-  return { x, y, depth };
+  const inViewport = (!lastVh || (curY >= 0 && curY <= lastVh)) && (!lastVw || (curX >= 0 && curX <= lastVw));
+  return { x, y, depth, point: { x: curX, y: curY }, inViewport };
 }
 
 // whether a press on a node would submit a form, asked through the debugger with the same check
@@ -828,7 +890,7 @@ async function nodeProbe(target, backendNodeId) {
 async function clickNode(target, backendNodeId) {
   const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
   const r = await cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
-    functionDeclaration: 'function(){ this.scrollIntoView({block:"center"}); this.click(); return true; }' });
+    functionDeclaration: 'function(){ this.scrollIntoView({block:"center",behavior:"instant"}); this.click(); return true; }' });
   await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
   return !!(r && r.result && r.result.value);
 }
@@ -836,7 +898,7 @@ async function clickNode(target, backendNodeId) {
 async function focusNode(target, backendNodeId) {
   const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
   const r = await cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
-    functionDeclaration: 'function(){ this.scrollIntoView({block:"center"}); this.focus(); return true; }' });
+    functionDeclaration: 'function(){ this.scrollIntoView({block:"center",behavior:"instant"}); this.focus(); return true; }' });
   await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
   return !!(r && r.result && r.result.value);
 }
@@ -1496,7 +1558,7 @@ async function handle(cmd) {
         const box = await run(id, (sel) => {
           const el = document.querySelector(sel);
           if (!el) return null;
-          el.scrollIntoView({ block: 'center', inline: 'center' });
+          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
           const r = el.getBoundingClientRect();
           return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height };
         }, [cmd.selector]).catch(() => null);
@@ -1693,11 +1755,13 @@ async function handle(cmd) {
         return { tabId: id, count: 0, matches: [], emptyDocument: true,
                  note: 'the document has no elements: nothing to match, which is not the same as nothing matching' };
       }
-      return { tabId: id, count: matches.length, matches: matches.map(({ sessionId: _s, frameUrl: _u, ...m }) => m) };
+      return { tabId: id, count: matches.length, matches: matches.map(({ sessionId: _s, frameUrl: _u, ...m }) => ({
+        ...m, ...(m.box ? { box: { x: m.box.x, y: m.box.y, width: m.box.width, height: m.box.height } } : {}),
+      })) };
     }
     case 'act': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
-      const matches = await withDebugger(id, (target) => axMatches(target, { ...cmd, limit: 6 })).catch((e) => ({ why: String(e.message || e) }));
+      const matches = await withDebugger(id, (target) => axMatches(target, { ...cmd, limit: 6, scroll: true })).catch((e) => ({ why: String(e.message || e) }));
       if (!Array.isArray(matches)) return { tabId: id, ok: false, why: matches.why };
       if (!matches.length) return { tabId: id, ok: false, why: 'nothing with that role and name' };
       if (matches.length > 1) {
@@ -1735,11 +1799,12 @@ async function handle(cmd) {
           }
         }
         if (inFrame && hit.box) {
-          // sum the frame's position up the tree and click there for real; a cross-origin
-          // frame exposes its own node's rectangle, and the parent exposes the frame's
-          const off = await withDebugger(id, (target) => frameOffset(target, hit.frameId)).catch(() => null);
-          if (off) {
-            const point = { x: off.x + hit.box.x + hit.box.width / 2, y: off.y + hit.box.y + hit.box.height / 2, width: 0, height: 0 };
+          // sum the frame's position up the tree, scrolling each ancestor layer so the actual
+          // target point inside a tall auto-resized iframe lands inside the top viewport
+          const localCenter = { x: hit.box.x + hit.box.width / 2, y: hit.box.y + hit.box.height / 2 };
+          const off = await withDebugger(id, (target) => frameOffset(target, hit.frameId, localCenter)).catch(() => null);
+          if (off && off.inViewport !== false) {
+            const point = { x: off.point.x, y: off.point.y, width: 0, height: 0 };
             const done = await trustedClick(id, point).catch((e) => ({ why: String(e.message || e) }));
             if (!done.why) {
               lastUsed.set(id, Date.now());
@@ -1747,7 +1812,7 @@ async function handle(cmd) {
                        where: 'inside a frame, ' + off.depth + ' deep', trusted: true, ...done };
             }
           }
-          // if the offset cannot be resolved, a click inside the frame still does something
+          // if the offset cannot be resolved or stayed outside the viewport, click the node inside the frame
           if (hit.backendNodeId) {
             // the element is clicked for real, so a retry would click it a second time; a click
             // that did not happen is reported as one that did not, with the reason it failed
@@ -1762,6 +1827,17 @@ async function handle(cmd) {
             }
             return { tabId: id, ok: true, action, what: { role: hit.role, name: hit.name }, where: 'inside a frame', trusted: false,
                      ...(await suppressedNotice(id, since)) };
+          }
+        }
+        // top-document hit: if the centre is still outside the viewport after instant scrolling, refuse
+        // rather than dispatching an off-screen click and reporting success
+        {
+          const cx = hit.box.x + hit.box.width / 2;
+          const cy = hit.box.y + hit.box.height / 2;
+          if ((hit.box.vh > 0 && (cy < 0 || cy > hit.box.vh)) || (hit.box.vw > 0 && (cx < 0 || cx > hit.box.vw))) {
+            return { tabId: id, ok: false, refused: 'offscreen', what: { role: hit.role, name: hit.name },
+                     why: 'the control remained outside the viewport after scrolling',
+                     point: { x: Math.round(cx), y: Math.round(cy) }, viewport: { w: hit.box.vw, h: hit.box.vh } };
           }
         }
         // the click goes to the centre of the box, so the page is asked what holds that point:
@@ -1784,9 +1860,10 @@ async function handle(cmd) {
         let clickBox = hit.box;
         let where;
         if (hit.inFrame) {
-          const off = await withDebugger(id, (target) => frameOffset(target, hit.frameId)).catch(() => null);
-          if (off) {
-            clickBox = { x: off.x + hit.box.x, y: off.y + hit.box.y, width: hit.box.width, height: hit.box.height };
+          const localCenter = { x: hit.box.x + hit.box.width / 2, y: hit.box.y + hit.box.height / 2 };
+          const off = await withDebugger(id, (target) => frameOffset(target, hit.frameId, localCenter)).catch(() => null);
+          if (off && off.inViewport !== false) {
+            clickBox = { x: off.point.x, y: off.point.y, width: 0, height: 0 };
             where = 'inside a frame, ' + off.depth + ' deep';
           } else if (hit.backendNodeId) {
             clickBox = null;
@@ -2883,7 +2960,7 @@ async function handle(cmd) {
         const rect = await run(id, (spec) => {
           const el = document.querySelector(spec.selector);
           if (!el) return null;
-          el.scrollIntoView({ block: 'center' });
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
           const r = el.getBoundingClientRect();
           return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, bottom: r.bottom, vh: window.innerHeight };
         }, [cmd]).catch(() => null);
@@ -2907,7 +2984,7 @@ async function handle(cmd) {
               func: (sel) => {
                 const el = document.querySelector(sel);
                 if (!el) return false;
-                el.scrollIntoView({ block: 'center' });
+                el.scrollIntoView({ block: 'center', behavior: 'instant' });
                 el.focus();
                 return true;
               }, args: [cmd.selector] }).then((r) => !!(r && r[0] && r[0].result)).catch(() => false);
@@ -2941,7 +3018,7 @@ async function handle(cmd) {
       const typeInFrame = (spec) => {
         const el = document.querySelector(spec.selector);
         if (!el) return { ok: false, notFound: true, why: 'no element for ' + spec.selector };
-        el.scrollIntoView({ block: 'center' });
+        el.scrollIntoView({ block: 'center', behavior: 'instant' });
         const r0 = el.getBoundingClientRect();
         if (r0.bottom < 0 || r0.top > window.innerHeight) {
           return { ok: false, refused: 'offscreen', why: 'the element is outside the viewport',
@@ -3184,8 +3261,12 @@ async function handle(cmd) {
         const before = { docH: doc.scrollHeight, viewport: window.innerHeight, scroller: all.length ? 'container' : 'document',
                          y: Math.round(all.length ? target.scrollTop : window.scrollY), room: all.length ? all[0].h : doc.scrollHeight - window.innerHeight };
         const step = spec.to === 'top' ? -1e9 : (spec.to === 'by' ? (spec.amount || 800) : 1e9);
-        if (all.length) target.scrollTop = spec.to === 'top' ? 0 : target.scrollTop + step;
-        else window.scrollBy(0, step);
+        if (all.length) {
+          if (typeof target.scrollTo === 'function') target.scrollTo({ top: spec.to === 'top' ? 0 : target.scrollTop + step, behavior: 'instant' });
+          else target.scrollTop = spec.to === 'top' ? 0 : target.scrollTop + step;
+        } else {
+          window.scrollBy({ left: 0, top: step, behavior: 'instant' });
+        }
         return before;
       }, [cmd]).catch(() => null);
       await new Promise((r) => setTimeout(r, cmd.settle || 900));
@@ -3261,7 +3342,7 @@ async function handle(cmd) {
           const forId = el.getAttribute && el.getAttribute('for');
           const input = forId ? document.getElementById(forId) : el.querySelector('input[type=radio], input[type=checkbox]');
           const target = input || el;
-          target.scrollIntoView({ block: 'center', inline: 'center' });
+          target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
           const r = target.getBoundingClientRect();
           const box = r.width && r.height ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
           // the press lands at the centre of this box, so the page is asked what holds that
@@ -3364,7 +3445,7 @@ async function handle(cmd) {
         const els = [...document.querySelectorAll(sel)];
         if (els.length !== 1) return { matched: els.length };
         const el = els[0];
-        el.scrollIntoView({ block: 'center', inline: 'center' });
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
         const r = el.getBoundingClientRect();
         if (!r.width || !r.height) return { matched: 1, box: null };
         return { matched: 1, inForm: !!el.form, box: { x: r.x, y: r.y, width: r.width, height: r.height } };

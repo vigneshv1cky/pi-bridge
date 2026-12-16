@@ -547,6 +547,49 @@ const xoBlocked = ((xoDlSt.raw.extension && xoDlSt.raw.extension.blockedDownload
 check('a drive-by download triggered from a cross-origin iframe is cancelled',
   xoBlocked.length > 0 && !fs.existsSync(path.join(os.homedir(), 'Downloads', 'xo-frame.csv')),
   JSON.stringify({ blocked: xoBlocked.length, events: (xoDlSt.raw.extension && xoDlSt.raw.extension.downloadEvents || []).slice(-3) }));
+
+// Tall auto-resized cross-origin iframe (like Greenhouse on SoFi) on a smooth-scrolling host page:
+// role-and-name clicks must scroll the host page instantly so the target point inside the tall
+// iframe lands inside the viewport, both when the target is below the fold and when it is above.
+extraPages.set('/frame-tall-child.html', `<!doctype html><html><body style="margin:0">
+<div style="height:2800px">Top of tall form</div>
+<label style="display:inline-block;padding:10px"><input id="na" type="checkbox" onchange="document.getElementById('st').textContent=this.checked?'CHECKED':'UNCHECKED'"> N/A</label>
+<div id="st">UNCHECKED</div>
+<div style="height:2600px">Bottom of tall form</div>
+</body></html>`);
+extraPages.set('/frame-tall-host.html', `<!doctype html><html style="scroll-behavior:smooth"><body style="margin:0">
+<div style="height:20px">Header</div>
+<iframe id="tall" src="${crossBase}frame-tall-child.html" width="600" height="5600" style="border:0"></iframe>
+<button id="host-bot" type="button" onclick="this.textContent='HOST_CLICKED'" style="display:block;margin:20px;padding:12px">Bottom Toggle</button>
+</body></html>`);
+const tallNav = await call('pi_navigate', { url: base + 'frame-tall-host.html', wait: 'complete' });
+const tallTab = tallNav.raw.tabId;
+await new Promise((res) => setTimeout(res, 500));
+// 1. Target below viewport (host at top, checkbox at ~2820 px inside tall cross-origin iframe)
+const clickFromTop = await call('pi_act', { role: 'checkbox', name: 'N/A', action: 'click', tabId: tallTab });
+const scrollAfterTop = (await call('pi_eval', { tabId: tallTab, code: '({y: window.scrollY, vh: window.innerHeight})' })).raw.value || {};
+const stateAfterTop = (await call('pi_text', { tabId: tallTab, frames: true })).raw.text || '';
+check('role-and-name click inside a tall cross-origin iframe scrolls from top and lands in viewport',
+  !clickFromTop.isError && clickFromTop.raw.clicked && clickFromTop.raw.clicked.y > 0 && clickFromTop.raw.clicked.y < (scrollAfterTop.vh || 900)
+    && scrollAfterTop.y > 1500 && /CHECKED/.test(stateAfterTop) && !/UNCHECKED/.test(stateAfterTop),
+  JSON.stringify({ click: clickFromTop.raw, scroll: scrollAfterTop, state: stateAfterTop.slice(0, 120) }));
+// 2. Target above viewport (host scrolled to bottom, checkbox at negative y relative to viewport)
+await call('pi_scroll', { to: 'bottom', settle: 200, tabId: tallTab });
+const scrollAtBot = (await call('pi_eval', { tabId: tallTab, code: 'window.scrollY' })).raw.value || 0;
+const clickFromBot = await call('pi_act', { role: 'checkbox', name: 'N/A', action: 'click', tabId: tallTab });
+const scrollAfterBot = (await call('pi_eval', { tabId: tallTab, code: '({y: window.scrollY, vh: window.innerHeight})' })).raw.value || {};
+const stateAfterBot = (await call('pi_text', { tabId: tallTab, frames: true })).raw.text || '';
+check('role-and-name click inside a tall cross-origin iframe scrolls up from bottom and lands in viewport',
+  scrollAtBot > 4000 && !clickFromBot.isError && clickFromBot.raw.clicked && clickFromBot.raw.clicked.y > 0 && clickFromBot.raw.clicked.y < (scrollAfterBot.vh || 900)
+    && scrollAfterBot.y < scrollAtBot - 1500 && /UNCHECKED/.test(stateAfterBot),
+  JSON.stringify({ atBot: scrollAtBot, click: clickFromBot.raw, scroll: scrollAfterBot, state: stateAfterBot.slice(0, 120) }));
+// 3. Top-document control far below fold on a scroll-behavior:smooth page lands on first click
+await call('pi_scroll', { to: 'top', settle: 200, tabId: tallTab });
+const smoothTopClick = await call('pi_act', { role: 'button', name: 'Bottom Toggle', action: 'click', tabId: tallTab });
+const smoothTopVal = (await call('pi_eval', { tabId: tallTab, code: 'document.getElementById("host-bot").textContent' })).raw.value || '';
+check('role-and-name click far below fold on a scroll-behavior:smooth page lands immediately',
+  !smoothTopClick.isError && smoothTopVal === 'HOST_CLICKED',
+  JSON.stringify({ click: smoothTopClick.raw, text: smoothTopVal }));
 // ---- end a press aimed at a frame ----
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
