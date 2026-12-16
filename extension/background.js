@@ -48,6 +48,17 @@ const opened = record.ids;       // tabs this extension created in this browser 
 
 function loadOpened() { return record.load(); }
 
+// Prune durable tab IDs that Chrome no longer has open (for example from a crashed run before
+// tabs.onRemoved tracked closes). Skips pruning if Chrome returns no tabs at all, so a transient
+// startup window never wipes live IDs.
+async function pruneMissingTabs() {
+  await loadOpened();
+  if (!opened.size) return;
+  const live = new Set((await chrome.tabs.query({}).catch(() => [])).map((t) => t.id).filter((id) => typeof id === 'number'));
+  if (!live.size) return;
+  for (const id of [...opened]) if (!live.has(id)) unmarkOpened(id);
+}
+
 const log = (...a) => console.log('[pi-bridge]', ...a);
 
 const STORE = 'agentWindow';
@@ -3705,6 +3716,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime.onStartup.addListener(() => loadToken().then(connect));
 chrome.runtime.onInstalled.addListener(() => loadToken().then(connect));
 loadToken().then(connect);
+pruneMissingTabs().catch(() => undefined);
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });   // 30 s is Chrome's floor
 chrome.alarms.onAlarm.addListener(() => { connect(); releaseIdle().catch(() => undefined); });   // the single-flight guard lives in connect()
 

@@ -16,6 +16,15 @@ import { mergeRules, siteRefusal } from './extension/lib/siteRules.js';
 import { scanReply } from './replyScan.mjs';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
+const log = (msg) => process.stderr.write(new Date().toISOString() + ' ' + msg + '\n');
+// Keep the LaunchAgent log bounded so a long-lived daemon never grows unbounded on disk.
+try {
+  const logFile = path.join(os.homedir(), '.pi-bridge', 'server.log');
+  if (fs.existsSync(logFile) && fs.statSync(logFile).size > 5_000_000) {
+    const keep = fs.readFileSync(logFile).subarray(-262_144);
+    fs.writeFileSync(logFile, keep, { mode: 0o600 });
+  }
+} catch { /* no log file yet or unreadable */ }
 // Read from package.json beside this file so the version lives in one place.
 // A missing package.json throws here, at startup: a server that reports a
 // version it never read is worse than one that refuses to start and says why.
@@ -35,7 +44,7 @@ function installToken() {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, made, { mode: 0o600 });
   } catch (e) {
-    process.stderr.write('cannot write ' + file + ': ' + e.message + String.fromCharCode(10));
+    log('cannot write ' + file + ': ' + e.message);
   }
   return made;
 }
@@ -64,7 +73,7 @@ function writePairing() {
     fs.chmodSync(PAIRING_FILE, 0o600);
   } catch (e) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* nothing written */ }
-    process.stderr.write('cannot write the pairing file ' + PAIRING_FILE + ': ' + e.message + '\n');
+    log('cannot write the pairing file ' + PAIRING_FILE + ': ' + e.message);
   }
 }
 
@@ -79,7 +88,7 @@ const verifyClient = ({ req }, done) => {
     const presented = (req.headers['sec-websocket-protocol'] || '').split(',').map((s) => s.trim());
     const ok = presented.some((p) => safeEqual(p, wanted));
     // a rejected handshake and a silent extension look identical without this line
-    process.stderr.write(ok ? 'handshake accepted\n' : 'handshake rejected: token mismatch or missing\n');
+    log(ok ? 'handshake accepted' : 'handshake rejected: token mismatch or missing');
     done(ok, 401, 'bad token');
 };
 const handleProtocols = () => 'pi-bridge.' + TOKEN;
@@ -107,10 +116,10 @@ function onSocketError(e) {
   if (e && e.code === 'EADDRINUSE') {
     // a long-lived instance owns the browser; act as a stdio front for it instead of exiting
     proxyTo = `http://127.0.0.1:${Number(process.env.PI_BRIDGE_HTTP_PORT || 8792)}/call`;
-    process.stderr.write('pi-bridge proxying to the running instance\n');
+    log('pi-bridge proxying to the running instance');
     return;
   }
-  process.stderr.write('pi-bridge socket error: ' + (e && e.message) + '\n');
+  log('pi-bridge socket error: ' + (e && e.message));
 }
 
 function onConnection(ws) {
@@ -160,7 +169,7 @@ function takeOver() {
       wss = next;
       proxyTo = null;
       writePairing();
-      process.stderr.write('pi-bridge took over the socket: the instance that held it has gone\n');
+      log('pi-bridge took over the socket: the instance that held it has gone');
       resolve(true);
     });
     next.once('error', () => { try { next.close(); } catch { /* never bound */ } resolve(false); });
@@ -1174,9 +1183,9 @@ if (process.env.PI_BRIDGE_HTTP === '1') {
   door.on('error', (e) => {
     // another instance already serves the door; this one stays a stdio front, which is
     // exactly what the proxy branch above was written for
-    process.stderr.write(`pi-bridge door not bound (${e.code}): stdio, and proxying to a running instance only if it owns the socket\n`);
+    log(`pi-bridge door not bound (${e.code}): stdio, and proxying to a running instance only if it owns the socket`);
   });
-  door.listen(HTTP_PORT, '127.0.0.1', () => process.stderr.write(`pi-bridge http door on 127.0.0.1:${HTTP_PORT}\n`));
+  door.listen(HTTP_PORT, '127.0.0.1', () => log(`pi-bridge http door on 127.0.0.1:${HTTP_PORT}`));
 }
 
 // Watching the extension: a change is reported, and the stamp rewritten so the status call can
@@ -1193,10 +1202,10 @@ if (process.env.PI_BRIDGE_WATCH !== '0') {
       // blanking and reset that came first closed his tabs and raised a "leave site?"
       // prompt while it did. Say what changed and let him choose the moment.
       writeStamp();
-      process.stderr.write('extension changed: call pi_reload, or reload Pi Bridge from chrome://extensions, to activate it\n');
+      log('extension changed: call pi_reload, or reload Pi Bridge from chrome://extensions, to activate it');
     });
   } catch (e) {
-    process.stderr.write('cannot watch the extension folder: ' + e.message + '\n');
+    log('cannot watch the extension folder: ' + e.message);
   }
 }
 
@@ -1206,7 +1215,7 @@ let sawClientInput = false;
 process.stdin.on('end', () => { if (sawClientInput) process.exit(0); });
 process.stdin.on('close', () => { if (sawClientInput) process.exit(0); });
 
-process.stderr.write(`pi-bridge mcp ready on port ${PORT}\n`);
-process.stderr.write(PAIRING_FILE
-  ? `the extension reads its token from ${PAIRING_FILE}${String.fromCharCode(10)}`
-  : `paste this into the extension popup: ${path.join(os.homedir(), '.pi-bridge', 'token')}${String.fromCharCode(10)}`);
+log(`pi-bridge mcp ready on port ${PORT}`);
+log(PAIRING_FILE
+  ? `the extension reads its token from ${PAIRING_FILE}`
+  : `paste this into the extension popup: ${path.join(os.homedir(), '.pi-bridge', 'token')}`);
