@@ -10,6 +10,7 @@ import { copyVerdict } from './lib/clipboard.js';
 import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
 import { scanPageText, readVisibleText } from './lib/pageText.js';
 import { siteRefusal, downloadRefusal } from './lib/siteRules.js';
+import { collectCaptchaFacts, detectCaptchaFromFacts } from './lib/captcha.js';
 import { createActivity } from './lib/activity.js';
 import { releasable, IDLE_DETACH_MS } from './lib/idleRelease.js';
 import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from './lib/fileChooser.js';
@@ -400,6 +401,26 @@ async function runFrames(tabId, fn, args) {
     .catch(() => []);
   return out.map((r, i) => ({ frame: r.frameId ?? i, result: r.result }));
 }
+
+async function checkCaptcha(tabId) {
+  const all = await runFrames(tabId, collectCaptchaFacts).catch(() => []);
+  if (!all.length) return { present: false, blocking: false, provider: null, solved: false, interstitial: false, signals: [], unreadable: true };
+  let best = null;
+  for (const p of all) {
+    if (!p || !p.result) continue;
+    const c = detectCaptchaFromFacts(p.result);
+    if (c.blocking) return { ...c, frame: p.frame };
+    if (c.present && !best) best = { ...c, frame: p.frame };
+  }
+  return best || { present: false, blocking: false, provider: null, solved: false, interstitial: false, signals: [] };
+}
+
+const captchaHint = (cap) => (cap && cap.blocking ? {
+  captcha: {
+    provider: cap.provider, blocking: true, signals: cap.signals,
+    hint: 'a human CAPTCHA is blocking this page; ask the owner to solve it in Pi\'s window and wait with pi_handoff { until: "captcha" }',
+  },
+} : {});
 
 // ---- recording: every frame the compositor paints, with the time it painted --
 // A video player interpolates, so a recording looks smooth even when the page stutters.
@@ -2127,37 +2148,65 @@ async function handle(cmd) {
       return { tabId: id, ...out };
     }
     case 'handoff': {
-      // A sign-in needs a person at a keyboard, and Pi's window is deliberately never in
-      // front. Nothing here brings it forward: the owner does that, because a raise moved
-      // his screen on 2026-12-09. This waits for the sign-in to finish.
+      // A sign-in or CAPTCHA needs a person at a keyboard, and Pi's window is deliberately never
+      // in front. Nothing here brings it forward: the owner does that, because a raise moved his
+      // screen on 2026-12-09. This waits for the sign-in or CAPTCHA to clear.
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
       // no confirmation is needed for waiting: nothing is taken from the owner now
       void cmd.confirm;
-      const win = (await chrome.tabs.get(id)).windowId;
-      // nothing here raises or focuses a window any more: on macOS that moved the owner's
-      // screen three times on 2026-12-09. A handoff waits; the owner brings the window
-      // forward himself when he chooses to sign in.
       const until = Date.now() + Math.min(cmd.timeoutMs || 120000, 600000);
       let done = false;
       let state = null;
       let startedInSignIn = null;
+      let startedInCaptcha = null;
+      let captchaProvider = null;
+      let cleared = null;
       while (Date.now() < until) {
         state = await run(id, () => ({ url: location.href, title: document.title,
                                        text: (document.body ? document.body.innerText : '').slice(0, 4000) })).catch(() => null);
         // a page that cannot be read is evidence of nothing: closed, crashed, or an error
         const read = !!(state && state.url);
+        let cap = null;
+        if (read && (cmd.until === 'captcha' || cmd.until === 'leave' || (!cmd.until && !cmd.untilText && !cmd.untilSelector))) {
+          cap = await checkCaptcha(id);
+          if (startedInCaptcha === null && !cap.unreadable) {
+            startedInCaptcha = cap.blocking === true;
+            if (cap.provider) captchaProvider = cap.provider;
+          }
+        }
         if (startedInSignIn === null && read) startedInSignIn = /log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title);
-        const gone = cmd.until === 'leave' ? (read && !/log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title))
-          : cmd.untilText ? !!(state && state.text.includes(cmd.untilText))
-          : cmd.untilSelector ? await run(id, (sel) => document.querySelectorAll(sel).length > 0, [cmd.untilSelector]).catch(() => false)
-          : false;
+        let gone = false;
+        if (cmd.until === 'captcha') {
+          gone = read && !!cap && !cap.unreadable && !cap.blocking;
+          if (gone) cleared = 'captcha';
+        } else if (cmd.until === 'leave' || (!cmd.until && !cmd.untilText && !cmd.untilSelector)) {
+          if (startedInCaptcha) {
+            gone = read && !!cap && !cap.unreadable && !cap.blocking;
+            if (gone) cleared = 'captcha';
+          } else {
+            gone = read && !/log[ -]?in|sign[ -]?in|password/i.test(state.url + ' ' + state.title);
+            if (gone) cleared = 'sign-in';
+          }
+        } else if (cmd.untilText) {
+          gone = !!(state && state.text.includes(cmd.untilText));
+          if (gone) cleared = 'text';
+        } else if (cmd.untilSelector) {
+          gone = await run(id, (sel) => document.querySelectorAll(sel).length > 0, [cmd.untilSelector]).catch(() => false);
+          if (gone) cleared = 'selector';
+        }
         if (gone) { done = true; break; }
         await new Promise((r) => setTimeout(r, 400));
       }
-      return { tabId: id, done, url: state && state.url, title: state && state.title,
-               note: done ? (startedInSignIn === false ? 'the page was not in a sign-in to begin with' : 'the page left its sign-in state')
-                 : state && state.url ? 'the deadline passed while still in sign-in'
-                 : 'the page could not be read: closed, crashed, or not a readable document',
+      const waitingCaptcha = cmd.until === 'captcha' || startedInCaptcha === true;
+      const note = done
+        ? (waitingCaptcha
+            ? (startedInCaptcha === false ? 'the page had no blocking captcha to begin with' : 'the captcha cleared')
+            : (startedInSignIn === false ? 'the page was not in a sign-in to begin with' : 'the page left its sign-in state'))
+        : state && state.url
+          ? (waitingCaptcha ? 'the deadline passed while the captcha was still blocking' : 'the deadline passed while still in sign-in')
+          : 'the page could not be read: closed, crashed, or not a readable document';
+      return { tabId: id, done, ...(cleared ? { cleared } : {}), ...(captchaProvider ? { captchaProvider } : {}),
+               url: state && state.url, title: state && state.title, note,
                windowInFront: false, note2: 'the window is put back behind whatever had the screen' };
     }
     case 'history': {
@@ -2736,8 +2785,9 @@ async function handle(cmd) {
       const chars = await run(id, () => (document.body ? document.body.innerText.length : 0)).catch(() => 0);
       lastUsed.set(id, Date.now());
       const finalTab = await chrome.tabs.get(id).catch(() => ({}));
+      const cap = await checkCaptcha(id).catch(() => null);
       // the address it ended on matters: a redirect lands somewhere else by design
-      return { tabId: id, state, chars, title: finalTab.title, url: finalTab.url };
+      return { tabId: id, state, chars, title: finalTab.title, url: finalTab.url, ...captchaHint(cap) };
     }
     case 'text': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
@@ -2763,7 +2813,8 @@ async function handle(cmd) {
         const hiddenAll = parts.flatMap((p) => ((p.result && p.result.hidden) || []).map((h) => ({ ...h, frame: p.frame })));
         // the top frame's address belongs on the result, as it does on the other branches
         const topUrl = (parts.find((x) => x.frame === 0) || parts[0] || {}).result ? (parts.find((x) => x.frame === 0) || parts[0]).result.url : '';
-        const outFrames = { tabId: id, url: topUrl, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true };
+        const cap = await checkCaptcha(id).catch(() => null);
+        const outFrames = { tabId: id, url: topUrl, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true, ...captchaHint(cap) };
         if (blockedFrames.length) outFrames.blockedFrames = blockedFrames;
         if (hiddenAll.length) outFrames.hidden = hiddenAll.slice(0, 40);
         // a frame is a page: it gets the same injection scan the top document gets
@@ -2773,7 +2824,8 @@ async function handle(cmd) {
       }
       const page = await run(id, readVisibleText, [40]).catch(() => ({ url: '', text: '', hidden: [], hiddenTotal: 0 }));
       const text = cleanText(page.text);
-      const out = { tabId: id, url: page.url, text: text.slice(0, cmd.limit || 20000) };
+      const cap = await checkCaptcha(id).catch(() => null);
+      const out = { tabId: id, url: page.url, text: text.slice(0, cmd.limit || 20000), ...captchaHint(cap) };
       if (page.hidden.length) out.hidden = page.hidden;
       if (page.hiddenTotal > page.hidden.length) out.hiddenTotal = page.hiddenTotal;
       const warns = scanPageText(text);
@@ -3172,8 +3224,11 @@ async function handle(cmd) {
           || document.querySelectorAll('input[type="password"]').length > 0;
         return { wall, url: location.href.slice(0, 120), chars: text.length };
       }, []).catch((e) => ({ wall: null, why: String(e.message || e) }));
+      const cap = await checkCaptcha(id).catch(() => ({ present: false, blocking: false }));
       lastUsed.set(id, Date.now());
-      return { tabId: id, ...out };
+      const wall = out.wall === null ? null : !!(out.wall || cap.blocking);
+      return { tabId: id, ...out, wall, loginWall: out.wall, captcha: !!cap.present,
+               ...(cap.present ? { captchaProvider: cap.provider, captchaBlocking: cap.blocking, captchaSolved: cap.solved, captchaSignals: cap.signals } : {}) };
     }
     case 'click': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));

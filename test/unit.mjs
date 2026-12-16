@@ -11,6 +11,7 @@ import { scrubTraffic } from '../redact.mjs';
 import { uploadCheck } from '../uploads.mjs';
 import { scanPageText, normalizeForScan } from '../extension/lib/pageText.js';
 import { mergeRules, ruleFor, siteRefusal, downloadRefusal } from '../extension/lib/siteRules.js';
+import { detectCaptchaFromFacts } from '../extension/lib/captcha.js';
 import { scanReply, pageWords, BRIDGE_STATE } from '../replyScan.mjs';
 import { createActivity } from '../extension/lib/activity.js';
 import { releasable, IDLE_DETACH_MS } from '../extension/lib/idleRelease.js';
@@ -1293,6 +1294,35 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
       && sh && sh.refused === 'dangerous-download' && sh.ext === '.sh'
       && dmgApproved === null,
     JSON.stringify({ unconfirmed, csv, dmg, pkgByName, sh, dmgApproved }));
+}
+
+// CAPTCHA detection: recognises interstitial walls and unsolved visible widgets across providers,
+// ignores invisible background reCAPTCHA v3 badges, and marks solved widgets non-blocking
+{
+  const clean = detectCaptchaFromFacts({ url: 'https://example.com/jobs', title: 'Careers', text: 'Apply for engineering roles today', iframes: [], widgets: [], tokens: {} });
+  const cf = detectCaptchaFromFacts({ url: 'https://site.example/cdn-cgi/challenge-platform/h/b', title: 'Just a moment...', text: 'Checking your browser before accessing', iframes: [], widgets: [], tokens: {} });
+  const v3 = detectCaptchaFromFacts({ url: 'https://site.example/', title: 'Home', text: 'Welcome', iframes: [{ src: 'https://www.google.com/recaptcha/api2/anchor?k=abc&size=invisible', title: 'reCAPTCHA', visible: true }], widgets: [{ id: '', cls: 'g-recaptcha', size: 'invisible', visible: true }], tokens: {} });
+  const v2 = detectCaptchaFromFacts({ url: 'https://site.example/apply', title: 'Apply', text: 'Submit application', iframes: [{ src: 'https://www.google.com/recaptcha/api2/anchor?k=abc&size=normal', title: 'reCAPTCHA', visible: true }], widgets: [], tokens: { recaptcha: false } });
+  const v2Solved = detectCaptchaFromFacts({ url: 'https://site.example/apply', title: 'Apply', text: 'Submit application', iframes: [{ src: 'https://www.google.com/recaptcha/api2/anchor?k=abc&size=normal', title: 'reCAPTCHA', visible: true }], widgets: [], tokens: { recaptcha: true } });
+  const v2Popup = detectCaptchaFromFacts({ url: 'https://site.example/apply', title: 'Apply', text: 'Submit application', iframes: [{ src: 'https://www.google.com/recaptcha/api2/bframe?k=abc', title: 'challenge', visible: true }], widgets: [], tokens: { recaptcha: true } });
+  const turnstile = detectCaptchaFromFacts({ url: 'https://boards.greenhouse.io/x', title: 'Apply', text: 'Form', iframes: [{ src: 'https://challenges.cloudflare.com/turnstile/v0/api', title: '', visible: true }], widgets: [], tokens: { turnstile: false } });
+  const turnstileSolved = detectCaptchaFromFacts({ url: 'https://boards.greenhouse.io/x', title: 'Apply', text: 'Form', iframes: [{ src: 'https://challenges.cloudflare.com/turnstile/v0/api', title: '', visible: true }], widgets: [], tokens: { turnstile: true } });
+  const hcap = detectCaptchaFromFacts({ url: 'https://site.example/', title: 'Verify', text: 'Form', iframes: [{ src: 'https://newassets.hcaptcha.com/captcha/v1/x', title: '', visible: true }], widgets: [], tokens: {} });
+  const dd = detectCaptchaFromFacts({ url: 'https://site.example/', title: 'Verify', text: 'DataDome', iframes: [{ src: 'https://geo.captcha-delivery.com/captcha/', title: '', visible: true }], widgets: [], tokens: {} });
+  const px = detectCaptchaFromFacts({ url: 'https://site.example/', title: 'Access', text: 'Press & Hold to confirm you are a human', iframes: [], widgets: [{ id: 'px-captcha', cls: '', size: '', visible: true }], tokens: {} });
+  check('CAPTCHA detection flags real challenges and unsolved widgets, ignores invisible v3 badges, and detects solved tokens',
+    !clean.present && !clean.blocking
+      && cf.present && cf.blocking && cf.provider === 'cloudflare' && cf.interstitial
+      && !v3.present && !v3.blocking
+      && v2.present && v2.blocking && v2.provider === 'recaptcha' && !v2.solved
+      && v2Solved.present && !v2Solved.blocking && v2Solved.solved && v2Solved.provider === 'recaptcha'
+      && v2Popup.present && v2Popup.blocking && !v2Popup.solved
+      && turnstile.present && turnstile.blocking && turnstile.provider === 'cloudflare'
+      && turnstileSolved.present && !turnstileSolved.blocking && turnstileSolved.solved
+      && hcap.present && hcap.blocking && hcap.provider === 'hcaptcha'
+      && dd.present && dd.blocking && dd.provider === 'datadome'
+      && px.present && px.blocking && px.provider === 'perimeterx',
+    JSON.stringify({ clean, cf, v3, v2, v2Solved, v2Popup, turnstile, turnstileSolved, hcap, dd, px }));
 }
 
 const failed = results.filter((r) => !r).length;

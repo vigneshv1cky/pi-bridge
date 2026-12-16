@@ -602,6 +602,29 @@ await call('pi_close', { tabId: handId });
 r = await pending;
 check('handoff: a tab that dies is not a finished sign-in', r.raw.done === false && /could not be read/.test(r.raw.note || ''), r.text);
 
+// 10d2b: CAPTCHA detection across navigate, text and signed_in, and handoff waiting until solved
+extraPages.set('/captcha-test.html', `<!doctype html><html><head><title>Apply</title></head><body>
+<div class="g-recaptcha" data-sitekey="test-key" style="width:300px;height:80px;background:#eee">CAPTCHA widget</div>
+<textarea name="g-recaptcha-response" style="display:none"></textarea>
+</body></html>`);
+const capNav = await call('pi_navigate', { url: base + 'captcha-test.html', wait: 'complete' });
+const capTabId = capNav.raw.tabId;
+const capText = await call('pi_text', { tabId: capTabId });
+const capSigned = await call('pi_signed_in', { tabId: capTabId });
+check('a blocking CAPTCHA is flagged on navigate, text and signed_in',
+  !capNav.isError && capNav.raw.captcha && capNav.raw.captcha.provider === 'recaptcha' && capNav.raw.captcha.blocking === true
+    && !capText.isError && capText.raw.captcha && capText.raw.captcha.provider === 'recaptcha'
+    && !capSigned.isError && capSigned.raw.wall === true && capSigned.raw.captcha === true && capSigned.raw.captchaProvider === 'recaptcha' && capSigned.raw.captchaBlocking === true,
+  JSON.stringify({ nav: capNav.raw.captcha, text: capText.raw.captcha, signed: capSigned.raw }));
+const capWait = call('pi_handoff', { until: 'captcha', tabId: capTabId, timeoutMs: 4000 });
+await new Promise((res) => setTimeout(res, 600));
+await call('pi_eval', { tabId: capTabId, code: 'document.querySelector("textarea[name=g-recaptcha-response]").value = "03AGdBq25_solved_token_example"' });
+const capDone = await capWait;
+check('handoff waits while a CAPTCHA is unsolved and returns once a solved token appears',
+  !capDone.isError && capDone.raw.done === true && capDone.raw.cleared === 'captcha' && capDone.raw.captchaProvider === 'recaptcha',
+  capDone.text.slice(0, 160));
+await call('pi_close', { tabId: capTabId });
+
 // 10d3: a blank document is reported as empty, not as a search that found nothing
 await call('pi_navigate', { url: 'about:blank' });
 r = await call('pi_find', { role: 'button' });

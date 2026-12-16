@@ -19,7 +19,7 @@ export const BRIDGE_STATE = new Set([
 // already listed apart from the page text, and image data is not text at all.
 export const OWN_FIELDS = new Set([
   'why', 'fix', 'note', 'provenance', 'warnings', 'warning', 'fileChoosers', 'hidden', 'refused', 'kind', 'state', 'action',
-  'mimeType', 'data', 'dataUrl', 'path', 'dir', 'build', 'version', 'session', 'excerpt',
+  'mimeType', 'data', 'dataUrl', 'path', 'dir', 'build', 'version', 'session', 'excerpt', 'captcha', 'blockedFrames',
 ]);
 
 const MAX_FINDINGS = 20;
