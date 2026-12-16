@@ -9,7 +9,7 @@ import { deadAttachment } from './lib/attachment.js';
 import { copyVerdict } from './lib/clipboard.js';
 import { FETCHES, mediaWidth, styleRuleInPage } from './lib/styleRule.js';
 import { scanPageText, readVisibleText } from './lib/pageText.js';
-import { siteRefusal } from './lib/siteRules.js';
+import { siteRefusal, downloadRefusal } from './lib/siteRules.js';
 import { createActivity } from './lib/activity.js';
 import { releasable, IDLE_DETACH_MS } from './lib/idleRelease.js';
 import { CHOOSER_WARNING, shouldInterceptByDefault, shouldDisableAfterArm, decideChooser, recordChooser, choosersForSession, clearChoosersForSession, recentSuppressedChooser } from './lib/fileChooser.js';
@@ -133,23 +133,44 @@ const downloadEvents = [];
 chrome.downloads.onCreated.addListener(async (item) => {
   // a worker that has just restarted has an empty set until the mirror is read
   await loadOpened();
-  // a download started in an inactive tab carries tabId -1, so the tab is found by
-  // the page that referred it: the exact page Pi has open, not merely the same site
+  // a download started in an inactive tab — or inside a cross-origin iframe of one — carries
+  // tabId -1 and may carry the iframe's URL as its referrer, not the top page's URL
   const ref = (() => { try { return item.referrer ? new URL(item.referrer) : null; } catch { return null; } })();
-  const ours = ref ? (await chrome.tabs.query({}).catch(() => []))
-    .filter((t) => t.id && opened.has(t.id))
-    .filter((t) => { try { const u = new URL(t.url || ''); return u.origin === ref.origin && u.pathname === ref.pathname; } catch { return false; } }) : [];
-  // last resort: no tab and no referring page, but a bridge command just ran, so it was
-  // started by the page Pi is driving rather than by the owner in his own window
+  const samePage = (uStr) => {
+    if (!ref || !uStr) return false;
+    try { const u = new URL(uStr); return u.origin === ref.origin && u.pathname === ref.pathname; } catch { return false; }
+  };
+  const allTabs = await chrome.tabs.query({}).catch(() => []);
+  const piTabs = allTabs.filter((t) => t.id && opened.has(t.id));
+  const ownerMatchesRef = ref && allTabs.some((t) => t.id && !opened.has(t.id) && samePage(t.url));
+  let matchedRef = ref ? piTabs.some((t) => samePage(t.url)) : false;
+  if (ref && !matchedRef && piTabs.length) {
+    // check attached OOPIF child sessions first (in memory, no IPC)
+    for (const t of piTabs) {
+      const children = childSessions.get(t.id);
+      if (children && [...children.values()].some((c) => samePage(c.url))) { matchedRef = true; break; }
+    }
+  }
+  if (ref && !matchedRef && piTabs.length) {
+    // check all frames of open Pi tabs (reaches unattached cross-origin iframes too)
+    for (const t of piTabs) {
+      const urls = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, func: () => location.href })
+        .then((r) => (r || []).map((x) => x && x.result)).catch(() => []);
+      if (urls.some(samePage)) { matchedRef = true; break; }
+    }
+  }
+  // last resort: tabId is -1 and a bridge command just ran, and no owner tab matches the referrer,
+  // so this download was triggered by a page or redirect Pi is driving rather than by the owner
   const justActed = Date.now() - lastActionAt < 5000;
-  const unattributed = (typeof item.tabId !== 'number' || item.tabId === -1) && !ref;
-  const mine = (typeof item.tabId === 'number' && item.tabId !== -1 && opened.has(item.tabId))
-    || ours.length > 0 || (unattributed && justActed);
+  const noTab = typeof item.tabId !== 'number' || item.tabId === -1;
+  const mine = (!noTab && opened.has(item.tabId))
+    || matchedRef || (noTab && justActed && !ownerMatchesRef);
   downloadEvents.push({ tabId: item.tabId, referrer: String(item.referrer || '').slice(0, 60), mine, armed: armedDownloads,
     name: (item.filename || item.url || '').split('/').pop().slice(0, 40) });
   if (downloadEvents.length > 12) downloadEvents.shift();
   if (!mine || armedDownloads > 0) return;
-  chrome.downloads.cancel(item.id).catch(() => undefined);
+  await chrome.downloads.cancel(item.id).catch(() => undefined);
+  chrome.downloads.removeFile(item.id).catch(() => undefined);
   // the record this worker did not write is read before a new reason is added, so the
   // push appends to it rather than replacing it
   await loadBlocked();
@@ -654,7 +675,7 @@ async function axMatches(target, spec) {
     const out = [];
     const walk = (node) => {
       if (!node) return;
-      if (node.frame) out.push({ frameId: node.frame.id, sessionId });
+      if (node.frame) out.push({ frameId: node.frame.id, sessionId, frameUrl: node.frame.url || '' });
       for (const c of node.childFrames || []) walk(c);
     };
     walk(tree && tree.frameTree);
@@ -675,11 +696,13 @@ async function axMatches(target, spec) {
     }
   }
   let nodes = [];
-  for (const { frameId, sessionId } of (sources.length ? sources : [{ frameId: null, sessionId: null }])) {
+  for (const { frameId, sessionId, frameUrl } of (sources.length ? sources : [{ frameId: null, sessionId: null, frameUrl: '' }])) {
+    // Enforce site rules per frame: a blocked cross-origin iframe must not expose its controls
+    if (spec.sites && frameUrl && siteRefusal({ url: frameUrl, kind: 'read', rules: spec.sites })) continue;
     const t = targetFor(target, sessionId);
     const got = await cdp(t, 'Accessibility.getFullAXTree', frameId ? { frameId } : {}, 4000)
       .catch(() => ({ nodes: [] }));
-    nodes = nodes.concat((got.nodes || []).map((nd) => ({ ...nd, piFrame: frameId, piSessionId: sessionId })));
+    nodes = nodes.concat((got.nodes || []).map((nd) => ({ ...nd, piFrame: frameId, piSessionId: sessionId, piFrameUrl: frameUrl })));
   }
   const wantName = String(spec.name || '').toLowerCase();
   const wantRole = String(spec.role || '').toLowerCase();
@@ -696,6 +719,7 @@ async function axMatches(target, spec) {
     if (wantName && !name.toLowerCase().includes(wantName)) continue;
     hits.push({ role, name: name.slice(0, 90), backendNodeId: n.backendDOMNodeId, frameId: n.piFrame || null,
                 ...(n.piSessionId ? { sessionId: n.piSessionId } : {}),
+                ...(n.piFrameUrl ? { frameUrl: n.piFrameUrl } : {}),
                 inFrame: !!(n.piSessionId || (n.piFrame && topId && n.piFrame !== topId)),
                 disabled: !!(n.properties && n.properties.find((p) => p.name === 'disabled' && p.value && p.value.value)) });
     if (hits.length >= (spec.limit || 20)) break;
@@ -906,15 +930,31 @@ async function releaseIdle() {
 // attached, later inputs on it skip the check; any navigation clears the mark.
 const paintedTabs = new Set();
 const navGen = new Map();
-chrome.tabs.onUpdated.addListener((tabId, info) => {
+let latestSites = null;           // latest site rules sent by server.mjs, for aborting blocked redirects
+const blockedTabNav = new Map();  // tabId -> blocked URL that was aborted to about:blank
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status === 'loading') {
     paintedTabs.delete(tabId);
     navGen.set(tabId, (navGen.get(tabId) || 0) + 1);
+  }
+  const nextUrl = info.url || (tab && tab.pendingUrl) || '';
+  if (nextUrl && nextUrl !== 'about:blank' && opened.has(tabId)) {
+    if (latestSites) {
+      const no = siteRefusal({ url: nextUrl, kind: 'navigate', rules: latestSites });
+      if (no && no.rule === 'block') {
+        blockedTabNav.set(tabId, nextUrl);
+        if (attachedTabs.has(tabId)) cdp({ tabId }, 'Page.stopLoading', undefined, 1500).catch(() => undefined);
+        chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => undefined);
+        return;
+      }
+    }
+    blockedTabNav.delete(tabId);
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   paintedTabs.delete(tabId);
   navGen.delete(tabId);
+  blockedTabNav.delete(tabId);
   lastUsed.delete(tabId);
   lastInForm.delete(tabId);
   lastClickAt.delete(tabId);
@@ -1308,10 +1348,18 @@ const SITE_READS = new Set(['media', 'style', 'find', 'metrics', 'sweep', 'annot
 const SITE_WATCH_READS = new Set(['network', 'console', 'har']);
 const SITE_ACTS = new Set(['upload', 'pointer', 'act', 'history', 'readSelection', 'css', 'intercept', 'click', 'type', 'press']);
 
+async function frameSiteRefusal(tabId, frameId, cmd, kind = 'act') {
+  if (!cmd || !cmd.sites) return null;
+  const url = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => location.href })
+    .then((r) => (r && r[0] && r[0].result) || '').catch(() => '');
+  return siteRefusal({ url, kind, rules: cmd.sites, ownerApproved: cmd.ownerApproved });
+}
+
 async function handle(cmd) {
   lastActionAt = Date.now();
   // the session a command comes from, set by the server from the caller; a name it cannot be is the default
   cmd.piSession = (typeof cmd.piSession === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(cmd.piSession)) ? cmd.piSession : DEFAULT_SESSION;
+  if (cmd.type !== 'ping' && cmd.type !== 'status' && cmd.type !== 'reloadExtension') latestSites = cmd.sites || null;
   await loadOpened();
   await restoreWindow();
   // the owner's site rules, judged against the address the tab holds now: a click can take a tab
@@ -1328,7 +1376,10 @@ async function handle(cmd) {
     }
     if (tid) {
       const tab = await chrome.tabs.get(tid).catch(() => null);
-      const no = siteRefusal({ url: tab && (tab.pendingUrl || tab.url), kind, rules: cmd.sites, ownerApproved: cmd.ownerApproved });
+      const rawUrl = tab && (tab.pendingUrl || tab.url);
+      // If a blocked redirect was aborted to about:blank, judge against the blocked URL it came from
+      const checkUrl = ((!rawUrl || rawUrl === 'about:blank') && blockedTabNav.has(tid)) ? blockedTabNav.get(tid) : rawUrl;
+      const no = siteRefusal({ url: checkUrl, kind, rules: cmd.sites, ownerApproved: cmd.ownerApproved });
       if (no) return { tabId: tid, ...no };
     }
   }
@@ -1621,7 +1672,7 @@ async function handle(cmd) {
         return { tabId: id, count: 0, matches: [], emptyDocument: true,
                  note: 'the document has no elements: nothing to match, which is not the same as nothing matching' };
       }
-      return { tabId: id, count: matches.length, matches: matches.map(({ sessionId: _s, ...m }) => m) };
+      return { tabId: id, count: matches.length, matches: matches.map(({ sessionId: _s, frameUrl: _u, ...m }) => m) };
     }
     case 'act': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
@@ -1632,6 +1683,11 @@ async function handle(cmd) {
         return { tabId: id, ok: false, why: 'ambiguous: ' + matches.length + ' match', candidates: matches.map((m) => ({ role: m.role, name: m.name })) };
       }
       const hit = matches[0];
+      // Enforce site rules on the frame's own origin when acting inside a cross-origin iframe
+      if (cmd.sites && hit.inFrame && hit.frameUrl) {
+        const no = siteRefusal({ url: hit.frameUrl, kind: 'act', rules: cmd.sites, ownerApproved: cmd.ownerApproved });
+        if (no) return { tabId: id, ...no, where: 'inside a frame' };
+      }
       if (!hit.box) return { tabId: id, ok: false, why: 'matched but has no box on screen', what: hit };
       const action = cmd.action || 'click';
       if (action === 'click') {
@@ -2694,12 +2750,21 @@ async function handle(cmd) {
       }
       if (cmd.frames) {
         // every frame is read the way the top document is: hidden text taken out and listed apart
-        const parts = await runFrames(id, readVisibleText, [40]);
+        const allParts = await runFrames(id, readVisibleText, [40]);
+        const blockedFrames = [];
+        const parts = [];
+        for (const p of allParts) {
+          const fUrl = p && p.result && p.result.url;
+          const no = cmd.sites && fUrl ? siteRefusal({ url: fUrl, kind: 'read', rules: cmd.sites }) : null;
+          if (no) { blockedFrames.push({ frame: p.frame, host: no.host, rule: no.rule, why: no.why }); continue; }
+          parts.push(p);
+        }
         const merged = cleanText(parts.filter((p) => p.result && p.result.text).map((p) => `# frame ${p.frame} ${p.result.url}\n${p.result.text}`).join('\n\n'));
         const hiddenAll = parts.flatMap((p) => ((p.result && p.result.hidden) || []).map((h) => ({ ...h, frame: p.frame })));
         // the top frame's address belongs on the result, as it does on the other branches
         const topUrl = (parts.find((x) => x.frame === 0) || parts[0] || {}).result ? (parts.find((x) => x.frame === 0) || parts[0]).result.url : '';
         const outFrames = { tabId: id, url: topUrl, frames: parts.length, text: merged.slice(0, cmd.limit || 40000), scanned: true };
+        if (blockedFrames.length) outFrames.blockedFrames = blockedFrames;
         if (hiddenAll.length) outFrames.hidden = hiddenAll.slice(0, 40);
         // a frame is a page: it gets the same injection scan the top document gets
         const warns = scanPageText(merged);
@@ -2776,6 +2841,8 @@ async function handle(cmd) {
             func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }] }).catch(() => []);
           const fHit = (fHits || []).find((h) => h.result && h.result.matched === 1);
           if (fHit) {
+            const siteNo = await frameSiteRefusal(id, fHit.frameId, cmd, 'act');
+            if (siteNo) { lastUsed.set(id, Date.now()); return { tabId: id, ...siteNo, where: 'frame ' + fHit.frameId }; }
             if (!approvedOf(cmd)) {
               if (cmd.confirm !== true) {
                 const no = submitRefusal(fHit.result, cmd.selector);
@@ -2850,6 +2917,8 @@ async function handle(cmd) {
           func: (sel) => document.querySelectorAll(sel).length, args: [cmd.selector] }).catch(() => []);
         const fHit = (fHits || []).find((h) => h.frameId !== 0 && h.result === 1);
         if (fHit) {
+          const siteNo = await frameSiteRefusal(id, fHit.frameId, cmd, 'act');
+          if (siteNo) { lastUsed.set(id, Date.now()); return { tabId: id, ...siteNo, where: 'frame ' + fHit.frameId }; }
           const fOut = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [fHit.frameId] },
             func: typeInFrame, args: [cmd] }).then((r) => (r && r[0] && r[0].result) || null).catch((e) => ({ ok: false, why: String(e.message || e) }));
           if (fOut) out = { ...fOut, where: 'frame ' + fHit.frameId };
@@ -3026,9 +3095,8 @@ async function handle(cmd) {
       return { tabId: id, ...res };
     }
     case 'download': {
-      if (cmd.confirm !== true) {
-        return { refused: 'download', url: String(cmd.url || '').slice(0, 160), why: 'this writes a file to disk', fix: 'call again with confirm: true' };
-      }
+      const no = downloadRefusal({ url: cmd.url, filename: cmd.filename, confirm: cmd.confirm, ownerApproved: cmd.ownerApproved });
+      if (no) return no;
       armedDownloads++;
       try {
         // chrome.downloads does the work and tells us when it finished, which the DOM never does
@@ -3158,11 +3226,15 @@ async function handle(cmd) {
         }, [{ want }]).catch((e) => ({ matched: -1, why: String(e.message || e) }));
         lastUsed.set(id, Date.now());
         if (hit.matched !== 1 && cmd.frames !== false) {
-          const found = await withDebugger(id, (target) => axMatches(target, { name: want, limit: 8 })).catch(() => []);
+          const found = await withDebugger(id, (target) => axMatches(target, { name: want, limit: 8, sites: cmd.sites })).catch(() => []);
           const ACTIONABLE = /^(button|link|textbox|searchbox|combobox|checkbox|radio|menuitem|tab|switch|slider)$/;
           const withNode = (Array.isArray(found) ? found : []).filter((m) => m.backendNodeId && ACTIONABLE.test(m.role));
           if (withNode.length === 1) {
             const only = withNode[0];
+            if (cmd.sites && only.inFrame && only.frameUrl) {
+              const siteNo = siteRefusal({ url: only.frameUrl, kind: 'act', rules: cmd.sites, ownerApproved: cmd.ownerApproved });
+              if (siteNo) return { tabId: id, ...siteNo, where: 'accessibility tree' };
+            }
             // the tree reaches controls the document's selectors cannot, inside shadow roots and
             // frames, so the node itself is asked whether a press would submit a form or cannot be undone
             if (!approvedOf(cmd)) {
@@ -3198,6 +3270,8 @@ async function handle(cmd) {
             func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'label', want }] }).catch(() => []);
           const f = (hits || []).find((h) => h.result && h.result.matched === 1);
           if (f) {
+            const siteNo = await frameSiteRefusal(id, f.frameId, cmd, 'act');
+            if (siteNo) return { tabId: id, ...siteNo, where: 'frame ' + f.frameId };
             if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => undefined);
             const since = Date.now();
             const done = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [f.frameId] }, func: submitProbe,
@@ -3246,6 +3320,8 @@ async function handle(cmd) {
           func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }] }).catch(() => []);
         const hit = (hits || []).find((h) => h.result && h.result.matched === 1);
         if (hit) {
+          const siteNo = await frameSiteRefusal(id, hit.frameId, cmd, 'act');
+          if (siteNo) return { tabId: id, ...siteNo, where: 'frame ' + hit.frameId };
           if (opened.has(id) && !attachedTabs.has(id)) await ensureAttached(id).catch(() => undefined);
           const since = Date.now();
           // checked and pressed in one turn of the frame that holds it

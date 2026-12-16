@@ -12,7 +12,7 @@ import { writeStamp as writeBuildStamp, watchExtension, EXTENSION_DIR } from './
 import { createJournal } from './journal.mjs';
 import { scrubTraffic } from './redact.mjs';
 import { uploadCheck } from './uploads.mjs';
-import { mergeRules, siteRefusal } from './extension/lib/siteRules.js';
+import { mergeRules, siteRefusal, downloadRefusal } from './extension/lib/siteRules.js';
 import { scanReply } from './replyScan.mjs';
 
 const PORT = Number(process.env.PI_BRIDGE_PORT || 8791);
@@ -464,7 +464,7 @@ const TOOLS = [
 // an ask-first site
 const OWNER_APPROVED = { type: 'string', description: 'the owner\'s approval in his words, asked for in your session: needed for an action on an ask-first site' };
 for (const t of TOOLS) {
-  if (['pi_click', 'pi_type', 'pi_press', 'pi_pointer', 'pi_act', 'pi_upload', 'pi_css', 'pi_eval', 'pi_read_selection', 'pi_history', 'pi_intercept'].includes(t.name)) {
+  if (['pi_click', 'pi_type', 'pi_press', 'pi_pointer', 'pi_act', 'pi_upload', 'pi_download', 'pi_css', 'pi_eval', 'pi_read_selection', 'pi_history', 'pi_intercept'].includes(t.name)) {
     t.inputSchema.properties = { ...(t.inputSchema.properties || {}), ownerApproved: OWNER_APPROVED };
   }
 }
@@ -962,6 +962,10 @@ async function callToolInner(name, args = {}) {
       const why = schemeRefusal(u);
       if (why) return { content: [{ type: 'text', text: JSON.stringify(why) }], isError: true };
     }
+  }
+  if (name === 'pi_download') {
+    const no = downloadRefusal({ url: args.url, filename: args.filename, confirm: args.confirm, ownerApproved: args.ownerApproved });
+    if (no) return { content: [{ type: 'text', text: JSON.stringify(no) }], isError: true };
   }
   if (name === 'pi_close_window' && args.confirm !== true) {
     return { content: [{ type: 'text', text: JSON.stringify({ refused: 'close', why: 'closing a window needs confirm: true' }) }], isError: true };

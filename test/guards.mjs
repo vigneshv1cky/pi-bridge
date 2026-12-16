@@ -204,6 +204,10 @@ check('upload without confirm: refused', r.isError && r.raw.refused === 'upload'
 r = await call('pi_download', { url: base + 'file.csv', filename: 'pi-guard-test.csv' });
 check('download without confirm: refused', r.isError && r.raw.refused === 'download', r.text);
 
+r = await call('pi_download', { url: base + 'fake-installer.dmg', confirm: true });
+check('confirmed download of an executable or installer needs owner approval',
+  r.isError && r.raw.refused === 'dangerous-download' && r.raw.ext === '.dmg', r.text.slice(0, 140));
+
 // 8: a download the page starts itself is cancelled. The record of cancellations outlives a run,
 // so only an entry made after this click counts: any earlier one satisfied the check before
 const clickAt = Date.now();
@@ -524,6 +528,25 @@ const xoText = await call('pi_text', { frames: true, limit: 2000 });
 check('role-and-name typing, selector typing and clicking all work inside a cross-origin iframe',
   !xoActType.isError && !xoSelType.isError && !xoActClick.isError && /applied:a@b\.test\|via-sel/.test(xoText.raw.text || ''),
   JSON.stringify({ actType: xoActType.text.slice(0, 80), selType: xoSelType.text.slice(0, 80), actClick: xoActClick.text.slice(0, 80), text: (xoText.raw.text || '').slice(0, 140) }));
+
+// A drive-by download launched by a cross-origin iframe inside a background bridge tab is also cancelled
+extraPages.set('/frame-oopif-dl.html', `<!doctype html><html><body>
+<a id="xo-dl" href="/file.csv" download="xo-frame.csv" style="display:inline-block;padding:12px">Drive-by</a>
+</body></html>`);
+extraPages.set('/frame-oopif-dl-host.html', `<!doctype html><html><body>
+<iframe src="${crossBase}frame-oopif-dl.html" width="320" height="120"></iframe>
+</body></html>`);
+await call('pi_navigate', { url: base + 'frame-oopif-dl-host.html', wait: 'complete' });
+await new Promise((res) => setTimeout(res, 400));
+const xoDlAt = Date.now();
+await call('pi_click', { selector: '#xo-dl' });
+await new Promise((res) => setTimeout(res, 1500));
+const xoDlSt = await call('pi_status');
+const xoBlocked = ((xoDlSt.raw.extension && xoDlSt.raw.extension.blockedDownloads) || [])
+  .filter((b) => b.at >= xoDlAt - 1000 && /file\.csv/.test(String(b.url)));
+check('a drive-by download triggered from a cross-origin iframe is cancelled',
+  xoBlocked.length > 0 && !fs.existsSync(path.join(os.homedir(), 'Downloads', 'xo-frame.csv')),
+  JSON.stringify({ blocked: xoBlocked.length, events: (xoDlSt.raw.extension && xoDlSt.raw.extension.downloadEvents || []).slice(-3) }));
 // ---- end a press aimed at a frame ----
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident
@@ -818,6 +841,30 @@ try {
   const linkTabs = r.isError && r.raw.refused === 'site' ? [] : ((await call('pi_tabs', { all: true })).raw.tabs || []).map((x) => ({ id: x.id, url: String(x.url).slice(0, 60), active: x.active, session: x.session }));
   check('a page a link led onto a blocked site is not read', r.isError && r.raw.refused === 'site' && r.raw.rule === 'block',
     JSON.stringify({ text: r.text.slice(0, 60), nav: linkNav.text.slice(0, 120), click: linkClick.text.slice(0, 140), tabs: linkTabs }));
+  const abortedTab = ((await call('pi_tabs', {})).raw.tabs || []).find((x) => x.id === linkNav.raw.tabId);
+  check('a redirect onto a blocked site is aborted to about:blank rather than staying loaded',
+    !!abortedTab && abortedTab.url === 'about:blank', JSON.stringify(abortedTab));
+  extraPages.set('/blocked-embed-child.html', `<!doctype html><html><body>
+    <p>SECRET_BLOCKED_IFRAME_TEXT</p>
+    <input id="blk-in" type="text" aria-label="Blocked Input">
+    <button id="blk-btn" type="button" onclick="this.textContent='BAD_CLICK'">Blocked Button</button>
+  </body></html>`);
+  extraPages.set('/blocked-embed-host.html', `<!doctype html><html><body>
+    <p>HOST_ALLOWED</p>
+    <iframe src="http://blocked.localhost${portPart}blocked-embed-child.html" width="400" height="180"></iframe>
+  </body></html>`);
+  await call('pi_navigate', { url: base + 'blocked-embed-host.html', wait: 'complete' });
+  await new Promise((res) => setTimeout(res, 500));
+  const blkFrames = await call('pi_text', { frames: true });
+  const blkFind = await call('pi_find', { role: 'button', name: 'Blocked Button' });
+  const blkType = await call('pi_type', { selector: '#blk-in', text: 'nope' });
+  const blkClick = await call('pi_click', { selector: '#blk-btn' });
+  check('a blocked cross-origin iframe is omitted from multi-frame text, hidden from find, and refused for type and click',
+    !blkFrames.isError && !/SECRET_BLOCKED_IFRAME_TEXT/.test(blkFrames.raw.text || '') && Array.isArray(blkFrames.raw.blockedFrames) && blkFrames.raw.blockedFrames.length === 1
+      && !blkFind.isError && blkFind.raw.count === 0
+      && blkType.isError && blkType.raw.refused === 'site' && blkType.raw.rule === 'block'
+      && blkClick.isError && blkClick.raw.refused === 'site' && blkClick.raw.rule === 'block',
+    JSON.stringify({ frames: blkFrames.text.slice(0, 120), find: blkFind.text.slice(0, 80), type: blkType.text.slice(0, 100), click: blkClick.text.slice(0, 100) }));
   r = await call('pi_navigate', { url: 'http://ask.localhost' + portPart + 'inner.html?ask=1' });
   await new Promise((res) => setTimeout(res, 300));
   const askRead = await call('pi_text');

@@ -10,7 +10,7 @@ import { FETCHES, mediaWidth } from '../extension/lib/styleRule.js';
 import { scrubTraffic } from '../redact.mjs';
 import { uploadCheck } from '../uploads.mjs';
 import { scanPageText, normalizeForScan } from '../extension/lib/pageText.js';
-import { mergeRules, ruleFor, siteRefusal } from '../extension/lib/siteRules.js';
+import { mergeRules, ruleFor, siteRefusal, downloadRefusal } from '../extension/lib/siteRules.js';
 import { scanReply, pageWords, BRIDGE_STATE } from '../replyScan.mjs';
 import { createActivity } from '../extension/lib/activity.js';
 import { releasable, IDLE_DETACH_MS } from '../extension/lib/idleRelease.js';
@@ -1274,6 +1274,25 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
       && delRes.status === 204 && sid2 && sid2 !== sid
       && closeSeen && closeSeen.session === sid2 && Array.isArray(closeSeen.orphans) && closeSeen.orphans.includes(sid),
     JSON.stringify({ statuses: [badOrigin.status, noAuth.status, getRes.status, initRes.status, notifRes.status, listRes.status, callRes.status, delRes.status], sid, sid2, tabsSeen, closeSeen }));
+}
+
+// Executable/installer downloads require explicit owner approval even when confirmed; ordinary
+// files (including from .com domains) pass with confirm: true alone
+{
+  const unconfirmed = downloadRefusal({ url: 'https://example.com/report.csv', confirm: false });
+  const csv = downloadRefusal({ url: 'https://example.com/report.csv', confirm: true });
+  const dmg = downloadRefusal({ url: 'https://evil.example/Installer.dmg', confirm: true });
+  const pkgByName = downloadRefusal({ url: 'https://evil.example/dl?id=9', filename: 'setup.pkg', confirm: true });
+  const sh = downloadRefusal({ url: 'https://evil.example/run.sh', confirm: true });
+  const dmgApproved = downloadRefusal({ url: 'https://vendor.example/Installer.dmg', confirm: true, ownerApproved: 'download the official vendor dmg installer' });
+  check('executable and installer downloads require owner approval even when confirmed, while ordinary files pass',
+    unconfirmed && unconfirmed.refused === 'download'
+      && csv === null
+      && dmg && dmg.refused === 'dangerous-download' && dmg.ext === '.dmg'
+      && pkgByName && pkgByName.refused === 'dangerous-download' && pkgByName.ext === '.pkg'
+      && sh && sh.refused === 'dangerous-download' && sh.ext === '.sh'
+      && dmgApproved === null,
+    JSON.stringify({ unconfirmed, csv, dmg, pkgByName, sh, dmgApproved }));
 }
 
 const failed = results.filter((r) => !r).length;

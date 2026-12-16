@@ -56,3 +56,35 @@ export function siteRefusal({ url, kind, rules, ownerApproved }) {
   }
   return null;
 }
+
+// Executable, installer, script and configuration-profile extensions that require explicit owner
+// approval even on a confirmed pi_download call. Checked against the explicit filename (if given)
+// and the URL pathname's basename so host names like ".com" never false-positive.
+export const DANGEROUS_DOWNLOAD_EXT = /\.(dmg|pkg|mpkg|app|command|sh|bash|zsh|exe|msi|msp|bat|cmd|ps1|vbs|vbe|wsf|wsh|scr|pif|jar|apk|deb|rpm|appimage|iso|img|action|workflow|scpt|applescript|osa|mobileconfig|terminal)$/i;
+
+function dangerousExtOf(url, filename) {
+  const names = [];
+  if (typeof filename === 'string' && filename.trim()) names.push(filename.trim().split(/[\\/]/).pop());
+  try {
+    const seg = decodeURIComponent(new URL(String(url || '')).pathname.split('/').pop() || '');
+    if (seg) names.push(seg);
+  } catch { /* non-URL string */ }
+  for (const name of names) {
+    const m = DANGEROUS_DOWNLOAD_EXT.exec(name);
+    if (m) return m[0].toLowerCase();
+  }
+  return null;
+}
+
+export function downloadRefusal({ url, filename, confirm, ownerApproved }) {
+  if (confirm !== true) {
+    return { refused: 'download', url: String(url || '').slice(0, 160), why: 'this writes a file to disk', fix: 'call again with confirm: true' };
+  }
+  const ext = dangerousExtOf(url, filename);
+  if (ext && !(typeof ownerApproved === 'string' && ownerApproved.trim().length >= 8)) {
+    return { refused: 'dangerous-download', ext, url: String(url || '').slice(0, 160),
+             why: `downloading an executable or installer (${ext}) requires the owner's explicit approval`,
+             fix: 'ask the owner in your session, then call again with confirm: true and ownerApproved set to what he approved, in words' };
+  }
+  return null;
+}
