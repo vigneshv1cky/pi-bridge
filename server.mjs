@@ -584,8 +584,11 @@ const STDIO_SESSION = sessionName(process.env.PI_BRIDGE_SESSION || process.env.P
 // would sit in Pi's window for good, since no live session's close-all reaches them. They are the
 // orphans a close-all or a reset takes with it. Only a process that no longer exists counts; one
 // owned by another user still answers the probe.
+const endedMcpSessions = new Set();
+
 function deadAgentSessions(names) {
   return names.filter((s) => {
+    if (endedMcpSessions.has(s)) return true;
     const m = /^agent-(\d+)$/.exec(s);
     if (!m) return false;
     try { process.kill(Number(m[1]), 0); return false; } catch (e) { return !!e && e.code === 'ESRCH'; }
@@ -1045,57 +1048,119 @@ async function callToolInner(name, args = {}) {
   return out;
 }
 
-function reply(id, result) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n'); }
-function fail(id, code, message) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n'); }
+async function handleRpc(msg, session) {
+  if (!msg || typeof msg !== 'object') return null;
+  switch (msg.method) {
+    case 'initialize':
+      return { jsonrpc: '2.0', id: msg.id, result: {
+        protocolVersion: msg.params?.protocolVersion || '2025-06-18',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'pi-bridge', version: VERSION },
+      } };
+    case 'tools/list':
+      return { jsonrpc: '2.0', id: msg.id, result: { tools: TOOLS } };
+    case 'tools/call':
+      try { return { jsonrpc: '2.0', id: msg.id, result: await callTool(msg.params?.name, msg.params?.arguments, session) }; }
+      catch (e) { return { jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(e.message || e) } }; }
+    case 'ping':
+      return { jsonrpc: '2.0', id: msg.id, result: {} };
+    default:
+      if (msg.id !== undefined) return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found: ' + msg.method } };
+      return null;
+  }
+}
 
 readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   if (!line.trim()) return;
   sawClientInput = true;
   let msg; try { msg = JSON.parse(line); } catch { return; }
-  switch (msg.method) {
-    case 'initialize':
-      return reply(msg.id, { protocolVersion: msg.params?.protocolVersion || '2025-06-18',
-        capabilities: { tools: {} }, serverInfo: { name: 'pi-bridge', version: VERSION } });
-    case 'tools/list':
-      return reply(msg.id, { tools: TOOLS });
-    case 'tools/call': {
-      try { return reply(msg.id, await callTool(msg.params?.name, msg.params?.arguments)); }
-      catch (e) { return fail(msg.id, -32603, String(e.message || e)); }
-    }
-    case 'ping':
-      return reply(msg.id, {});
-    default:
-      if (msg.id !== undefined) return fail(msg.id, -32601, 'method not found: ' + msg.method);
-  }
+  const out = await handleRpc(msg, STDIO_SESSION);
+  if (out) process.stdout.write(JSON.stringify(out) + '\n');
 });
 
-// Optional HTTP door for the command line, so a long-lived server can be reused
-// instead of spawning one per request. Off unless PI_BRIDGE_HTTP is set.
+// Optional HTTP door for the command line (/call) and Streamable HTTP MCP clients (/mcp),
+// so one long-lived server can be shared without spawning a subprocess per agent.
+// Off unless PI_BRIDGE_HTTP is set.
 if (process.env.PI_BRIDGE_HTTP === '1') {
   const http = await import('node:http');
   const HTTP_PORT = Number(process.env.PI_BRIDGE_HTTP_PORT || 8792);
   const HOSTS = new Set([`127.0.0.1:${HTTP_PORT}`, `localhost:${HTTP_PORT}`, `[::1]:${HTTP_PORT}`]);
+  const tokenFrom = (req) => {
+    const direct = String(req.headers['x-pi-token'] || '');
+    if (direct) return direct;
+    const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+    return m ? m[1] : '';
+  };
   const door = http.createServer(async (req, res) => {
-    const deny = (code, why) => res.writeHead(code, { 'content-type': 'text/plain' }).end(why);
+    const deny = (code, why, extra = {}) => res.writeHead(code, { 'content-type': 'text/plain', ...extra }).end(why);
+    const pathname = String(req.url || '/').split('?')[0];
+    const isMcp = pathname === '/mcp';
     // A page can POST here without a preflight: text/plain is a simple request, so no
     // CORS approval is ever asked for and the action would simply happen. Four checks
     // stand in front of that, and each closes a different way in.
     if (req.method === 'OPTIONS') return deny(405, 'no preflight is offered');
-    if (req.method !== 'POST') return deny(405, 'POST only');
-    // 1. a browser request carries an Origin (and a Referer); a shell does not
+    if (isMcp) {
+      if (req.method !== 'POST' && req.method !== 'DELETE') return deny(405, 'POST or DELETE only', { allow: 'POST, DELETE' });
+    } else if (req.method !== 'POST') {
+      return deny(405, 'POST only');
+    }
+    // 1. a browser request carries an Origin (and a Referer); a shell or local MCP client does not
     if (req.headers.origin || req.headers.referer) return deny(403, 'requests from a page are refused');
     // 2. DNS rebinding: a hostile name resolving to 127.0.0.1 still sends its own Host
     if (!HOSTS.has(String(req.headers.host || ''))) return deny(403, 'unexpected host');
-    // 3. JSON only, which a cross-origin page cannot send without a preflight
-    if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return deny(415, 'content-type must be application/json');
-    // 4. the same per-install token the extension uses
+    // 3. the same per-install token the extension uses
     // a query string lands in shell history and in ps output; the header does not
-    if (String(req.url || '/').includes('token=')) return deny(400, 'the token goes in the x-pi-token header, not the url');
-    const presented = String(req.headers['x-pi-token'] || '');
-    if (!safeEqual(presented, TOKEN)) return deny(401, 'token required: send x-pi-token');
+    if (String(req.url || '/').includes('token=')) return deny(400, 'the token goes in the x-pi-token or Authorization header, not the url');
+    if (!safeEqual(tokenFrom(req), TOKEN)) return deny(401, 'token required: send x-pi-token or Authorization: Bearer');
+    // Ending a Streamable HTTP MCP session: mark it ended so its tabs are swept on the next close-all
+    if (isMcp && req.method === 'DELETE') {
+      const sid = String(req.headers['mcp-session-id'] || '');
+      if (SESSION_NAME.test(sid)) {
+        endedMcpSessions.add(sid);
+        if (endedMcpSessions.size > 100) endedMcpSessions.delete(endedMcpSessions.values().next().value);
+      }
+      res.writeHead(204).end();
+      return;
+    }
+    // 4. JSON only, which a cross-origin page cannot send without a preflight
+    if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return deny(415, 'content-type must be application/json');
     let body = '';
     req.on('data', (c) => { body += c; if (body.length > 1_000_000) req.destroy(); });
     req.on('end', async () => {
+      if (isMcp) {
+        let parsed;
+        try { parsed = JSON.parse(body || 'null'); }
+        catch {
+          res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' },
+          }));
+          return;
+        }
+        const batch = Array.isArray(parsed);
+        const list = batch ? parsed : [parsed];
+        const hasInit = list.some((m) => m && m.method === 'initialize');
+        const explicit = String(req.headers['x-pi-session'] || '');
+        const existing = String(req.headers['mcp-session-id'] || '');
+        const issued = hasInit
+          ? (SESSION_NAME.test(explicit) ? explicit : 'mcp-' + crypto.randomBytes(4).toString('hex'))
+          : (SESSION_NAME.test(explicit) ? explicit : SESSION_NAME.test(existing) ? existing : null);
+        const session = sessionName(issued || 'default');
+        if (issued) endedMcpSessions.delete(issued);
+        const headers = { 'content-type': 'application/json', ...(issued ? { 'mcp-session-id': issued } : {}) };
+        try {
+          const replies = (await Promise.all(list.map((m) => handleRpc(m, session)))).filter(Boolean);
+          if (!replies.length) {
+            res.writeHead(202, issued ? { 'mcp-session-id': issued } : {}).end();
+            return;
+          }
+          res.writeHead(200, headers).end(JSON.stringify(batch ? replies : replies[0]));
+        } catch (e) {
+          res.writeHead(500, headers).end(JSON.stringify({
+            jsonrpc: '2.0', id: null, error: { code: -32603, message: String(e.message || e) },
+          }));
+        }
+        return;
+      }
       try {
         const { name, args } = JSON.parse(body || '{}');
         // a door call naming no session is the default one, never the session this process was started in

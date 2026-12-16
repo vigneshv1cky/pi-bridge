@@ -1211,6 +1211,71 @@ const textOf = (reply) => JSON.parse(reply.content[0].text);
     JSON.stringify({ popup, sameWin, fromDragged, fromOwner, alreadyOurs }));
 }
 
+// Streamable HTTP MCP endpoint (/mcp): issues a per-client session id on initialize, serves
+// tools/list and tools/call under that session, answers notifications with 202, refuses page
+// origins and bad tokens, returns 405 on GET, and marks a DELETEd session as an orphan on close-all
+{
+  const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-mcp-http-'));
+  const sock = await free();
+  const door = await free();
+  const token = 'mcp-http-test-token';
+  const env = { ...process.env, HOME: home, PI_BRIDGE_PORT: String(sock), PI_BRIDGE_HTTP: '1', PI_BRIDGE_HTTP_PORT: String(door), PI_BRIDGE_TOKEN: token, PI_BRIDGE_WATCH: '0' };
+  delete env.PI_BRIDGE_PAIRING_FILE;
+  const child = spawn(process.execPath, [new URL('../server.mjs', import.meta.url).pathname], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const seen = [];
+  await sleep(600);
+  const ws = await new Promise((resolve) => {
+    const w = new WebSocket('ws://127.0.0.1:' + sock, ['pi-bridge.' + token]);
+    w.on('open', () => resolve(w));
+    w.on('error', () => resolve(null));
+    w.on('message', (raw) => {
+      let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (!msg.id || !msg.command) return;
+      seen.push({ type: msg.command.type, session: msg.command.piSession, orphans: msg.command.orphans });
+      const res = msg.command.type === 'status' ? { sessions: Object.fromEntries(seen.filter((x) => x.session).map((x) => [x.session, 1])) }
+        : { tabs: [] };
+      w.send(JSON.stringify({ id: msg.id, ok: true, result: res }));
+    });
+  });
+  await sleep(200);
+  const url = 'http://127.0.0.1:' + door + '/mcp';
+  const postMcp = (body, headers = {}) => fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...headers },
+    body: JSON.stringify(body),
+  });
+  const badOrigin = await postMcp({ jsonrpc: '2.0', id: 0, method: 'ping' }, { origin: 'https://evil.example' });
+  const noAuth = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'ping' }) });
+  const getRes = await fetch(url, { method: 'GET', headers: { authorization: 'Bearer ' + token } });
+  const initRes = await postMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+  const sid = initRes.headers.get('mcp-session-id');
+  const initJson = await initRes.json();
+  const notifRes = await postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, { 'mcp-session-id': sid });
+  const listRes = await postMcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { 'mcp-session-id': sid });
+  const listJson = await listRes.json();
+  const callRes = await postMcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'pi_tabs', arguments: {} } }, { 'mcp-session-id': sid });
+  const callJson = await callRes.json();
+  const delRes = await fetch(url, { method: 'DELETE', headers: { authorization: 'Bearer ' + token, 'mcp-session-id': sid } });
+  const init2 = await postMcp({ jsonrpc: '2.0', id: 4, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+  const sid2 = init2.headers.get('mcp-session-id');
+  await postMcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'pi_close_all', arguments: {} } }, { 'mcp-session-id': sid2 });
+  child.kill('SIGKILL');
+  if (ws) ws.terminate();
+  fs.rmSync(home, { recursive: true, force: true });
+  const tabsSeen = seen.find((s) => s.type === 'tabs');
+  const closeSeen = seen.find((s) => s.type === 'closeAll');
+  check('streamable HTTP MCP issues per-client sessions, enforces auth/origin/method gates, serves tools and sweeps deleted sessions',
+    badOrigin.status === 403 && noAuth.status === 401 && getRes.status === 405
+      && initRes.status === 200 && /^mcp-[0-9a-f]+$/.test(sid || '') && initJson.result?.serverInfo?.name === 'pi-bridge'
+      && notifRes.status === 202
+      && listRes.status === 200 && Array.isArray(listJson.result?.tools) && listJson.result.tools.length > 40
+      && callRes.status === 200 && !callJson.error && tabsSeen && tabsSeen.session === sid
+      && delRes.status === 204 && sid2 && sid2 !== sid
+      && closeSeen && closeSeen.session === sid2 && Array.isArray(closeSeen.orphans) && closeSeen.orphans.includes(sid),
+    JSON.stringify({ statuses: [badOrigin.status, noAuth.status, getRes.status, initRes.status, notifRes.status, listRes.status, callRes.status, delRes.status], sid, sid2, tabsSeen, closeSeen }));
+}
+
 const failed = results.filter((r) => !r).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);
 process.exit(failed ? 1 : 0);
