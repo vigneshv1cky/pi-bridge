@@ -495,6 +495,35 @@ await new Promise((res) => setTimeout(res, 400));
 const plainText = await call('pi_text', { frames: true, limit: 2000 });
 check('a press aimed at a frame of another origin whose point holds a plain button is made',
   !plainPress.isError && /pressed inside/.test(plainText.raw.text || ''), JSON.stringify({ press: plainPress.text.slice(0, 120) }));
+
+// Cross-origin out-of-process iframe (OOPIF): accessibility-tree discovery, role-and-name
+// typing (with frame offset), selector typing fallback, and role-and-name clicking all work
+// inside an embedded cross-origin form.
+extraPages.set('/frame-oopif-form.html', `<!doctype html><html><body style="margin:20px">
+<label for="xo-email">Work Email</label>
+<input id="xo-email" type="text" style="display:block;margin:6px 0;padding:6px">
+<label for="xo-note">Cover Note</label>
+<input id="xo-note" type="text" style="display:block;margin:6px 0;padding:6px">
+<button id="xo-apply" type="button" onclick="this.textContent='applied:'+document.getElementById('xo-email').value+'|'+document.getElementById('xo-note').value" style="padding:8px">Apply Step</button>
+</body></html>`);
+extraPages.set('/frame-oopif-host.html', `<!doctype html><html><body style="margin:0">
+<div style="height:220px">Spacer</div>
+<iframe id="xo" src="${crossBase}frame-oopif-form.html" width="460" height="220" style="margin-left:60px;border:2px solid #333"></iframe>
+</body></html>`);
+await call('pi_navigate', { url: base + 'frame-oopif-host.html', wait: 'complete' });
+await new Promise((res) => setTimeout(res, 500));
+const xoFind = await call('pi_find', { role: 'textbox', name: 'Work Email' });
+check('accessibility-tree discovery finds controls inside a cross-origin iframe',
+  !xoFind.isError && xoFind.raw.count === 1 && xoFind.raw.matches[0].inFrame === true && !!xoFind.raw.matches[0].box,
+  xoFind.text.slice(0, 160));
+const xoActType = await call('pi_act', { role: 'textbox', name: 'Work Email', action: 'type', text: 'a@b.test', confirm: true });
+const xoSelType = await call('pi_type', { selector: '#xo-note', text: 'via-sel' });
+const xoActClick = await call('pi_act', { role: 'button', name: 'Apply Step', action: 'click' });
+await new Promise((res) => setTimeout(res, 200));
+const xoText = await call('pi_text', { frames: true, limit: 2000 });
+check('role-and-name typing, selector typing and clicking all work inside a cross-origin iframe',
+  !xoActType.isError && !xoSelType.isError && !xoActClick.isError && /applied:a@b\.test\|via-sel/.test(xoText.raw.text || ''),
+  JSON.stringify({ actType: xoActType.text.slice(0, 80), selType: xoSelType.text.slice(0, 80), actClick: xoActClick.text.slice(0, 80), text: (xoText.raw.text || '').slice(0, 140) }));
 // ---- end a press aimed at a frame ----
 
 // 10d: history keeps the tab, and the handoff cannot take the screen by accident

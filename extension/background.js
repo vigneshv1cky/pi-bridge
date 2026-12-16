@@ -613,27 +613,62 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
 });
 
+// Child CDP sessions for out-of-process cross-origin iframes (OOPIFs), attached via
+// Target.setAutoAttach({ flatten: true }) so accessibility lookup, frame offset calculation,
+// node probes and clicks reach cross-origin embedded forms just like same-origin frames.
+const childSessions = new Map();  // tabId -> Map<sessionId, { targetId, url }>
+const targetFor = (target, sessionId) => (sessionId ? { tabId: target.tabId, sessionId } : target);
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!source || typeof source.tabId !== 'number') return;
+  if (method === 'Target.attachedToTarget' && params && params.sessionId && params.targetInfo && params.targetInfo.type === 'iframe') {
+    let map = childSessions.get(source.tabId);
+    if (!map) { map = new Map(); childSessions.set(source.tabId, map); }
+    map.set(params.sessionId, { targetId: params.targetInfo.targetId, url: params.targetInfo.url || '' });
+  } else if (method === 'Target.detachedFromTarget' && params && params.sessionId) {
+    const map = childSessions.get(source.tabId);
+    if (map) { map.delete(params.sessionId); if (!map.size) childSessions.delete(source.tabId); }
+  }
+});
+
 // keys sent through the debugger are trusted: sites cannot tell them from the owner's
 // the accessibility tree, narrowed to what a caller asked for, with a box for each hit
 async function axMatches(target, spec) {
   await cdp(target, 'Accessibility.enable').catch(() => undefined);
-  // the top document first, then each subframe: a button inside an iframe is invisible
-  // to a tree gathered from the top alone, which is why frame clicks failed
-  const frames = await cdp(target, 'Page.getFrameTree').then((t2) => {
-    const out = [];
-    const walk = (node) => { if (!node) return; if (node.frame) out.push(node.frame.id); for (const c of node.childFrames || []) walk(c); };
-    walk(t2 && t2.frameTree);
-    return out;
-  }).catch(() => []);
-  const topFrame = await cdp(target, 'Page.getFrameTree').catch(() => null);
+  const topTree = await cdp(target, 'Page.getFrameTree').catch(() => null);
   // without a frame tree the query cannot have run: an empty list would read as "no match"
-  if (!topFrame) throw new Error('the page could not be inspected');
-  const topId = topFrame && topFrame.frameTree && topFrame.frameTree.frame ? topFrame.frameTree.frame.id : null;
+  if (!topTree) throw new Error('the page could not be inspected');
+  const topId = topTree && topTree.frameTree && topTree.frameTree.frame ? topTree.frameTree.frame.id : null;
+  const collectFrames = (tree, sessionId) => {
+    const out = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.frame) out.push({ frameId: node.frame.id, sessionId });
+      for (const c of node.childFrames || []) walk(c);
+    };
+    walk(tree && tree.frameTree);
+    return out;
+  };
+  const sources = collectFrames(topTree, null);
+  const seenFrames = new Set(sources.map((s) => s.frameId));
+  // Include out-of-process cross-origin iframe targets attached under this tab
+  const children = childSessions.get(target.tabId);
+  if (children && children.size) {
+    for (const sessionId of children.keys()) {
+      const childTarget = targetFor(target, sessionId);
+      await cdp(childTarget, 'Accessibility.enable', undefined, 3000).catch(() => undefined);
+      const childTree = await cdp(childTarget, 'Page.getFrameTree', undefined, 3000).catch(() => null);
+      for (const entry of collectFrames(childTree, sessionId)) {
+        if (!seenFrames.has(entry.frameId)) { seenFrames.add(entry.frameId); sources.push(entry); }
+      }
+    }
+  }
   let nodes = [];
-  for (const frameId of (frames.length ? frames : [null])) {
-    const got = await cdp(target, 'Accessibility.getFullAXTree', frameId ? { frameId } : {})
+  for (const { frameId, sessionId } of (sources.length ? sources : [{ frameId: null, sessionId: null }])) {
+    const t = targetFor(target, sessionId);
+    const got = await cdp(t, 'Accessibility.getFullAXTree', frameId ? { frameId } : {}, 4000)
       .catch(() => ({ nodes: [] }));
-    nodes = nodes.concat((got.nodes || []).map((nd) => ({ ...nd, piFrame: frameId })));
+    nodes = nodes.concat((got.nodes || []).map((nd) => ({ ...nd, piFrame: frameId, piSessionId: sessionId })));
   }
   const wantName = String(spec.name || '').toLowerCase();
   const wantRole = String(spec.role || '').toLowerCase();
@@ -643,24 +678,29 @@ async function axMatches(target, spec) {
     const role = ((n.role && n.role.value) || '').toLowerCase();
     const name = ((n.name && n.name.value) || '');
     if (!role) continue;
+    // Blink's internal layout text-run role "inlinetextbox" ends with "textbox" and otherwise
+    // makes every labelled input ambiguous when searching for role: "textbox"
+    if (role === 'inlinetextbox' && wantRole !== 'inlinetextbox') continue;
     if (wantRole && !role.includes(wantRole)) continue;
     if (wantName && !name.toLowerCase().includes(wantName)) continue;
     hits.push({ role, name: name.slice(0, 90), backendNodeId: n.backendDOMNodeId, frameId: n.piFrame || null,
-                inFrame: !!(n.piFrame && topId && n.piFrame !== topId),
+                ...(n.piSessionId ? { sessionId: n.piSessionId } : {}),
+                inFrame: !!(n.piSessionId || (n.piFrame && topId && n.piFrame !== topId)),
                 disabled: !!(n.properties && n.properties.find((p) => p.name === 'disabled' && p.value && p.value.value)) });
     if (hits.length >= (spec.limit || 20)) break;
   }
   for (const h of hits.slice(0, 8)) {
     if (!h.backendNodeId) continue;
+    const t = targetFor(target, h.sessionId);
     try {
-      const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId: h.backendNodeId });
-      const { result } = await cdp(target, 'Runtime.callFunctionOn', {
+      const { object } = await cdp(t, 'DOM.resolveNode', { backendNodeId: h.backendNodeId }, 3000);
+      const { result } = await cdp(t, 'Runtime.callFunctionOn', {
         objectId: object.objectId, returnByValue: true,
         functionDeclaration: 'function(){ this.scrollIntoView({block:"center",inline:"center"}); const r=this.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; }',
-      });
+      }, 3000);
       const box = result && result.value;
       if (box && box.w && box.h) h.box = { x: box.x, y: box.y, width: box.w, height: box.h };
-      await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+      await cdp(t, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
     } catch { /* a node without a box is reported without one */ }
   }
   return hits;
@@ -668,28 +708,48 @@ async function axMatches(target, spec) {
 
 async function frameOffset(target, frameId) {
   if (!frameId) return { x: 0, y: 0, depth: 0 };
-  const tree = await cdp(target, 'Page.getFrameTree').catch(() => null);
   const parentOf = new Map();
-  const walk = (node, parent) => {
+  const sessionOfFrame = new Map();
+  const walk = (node, parent, sessionId) => {
     if (!node || !node.frame) return;
-    if (parent) parentOf.set(node.frame.id, parent);
-    for (const c of node.childFrames || []) walk(c, node.frame.id);
+    sessionOfFrame.set(node.frame.id, sessionId);
+    const p = parent || node.frame.parentId || null;
+    if (p) parentOf.set(node.frame.id, p);
+    for (const c of node.childFrames || []) walk(c, node.frame.id, sessionId);
   };
-  walk(tree && tree.frameTree, null);
+  const topTree = await cdp(target, 'Page.getFrameTree').catch(() => null);
+  walk(topTree && topTree.frameTree, null, null);
+  const children = childSessions.get(target.tabId);
+  if (children && children.size) {
+    for (const sessionId of children.keys()) {
+      const childTree = await cdp(targetFor(target, sessionId), 'Page.getFrameTree', undefined, 3000).catch(() => null);
+      walk(childTree && childTree.frameTree, null, sessionId);
+    }
+  }
   let x = 0, y = 0, depth = 0, id = frameId;
-  while (parentOf.has(id)) {
-    const owner = await cdp(target, 'DOM.getFrameOwner', { frameId: id }).catch(() => null);
+  const visited = new Set();
+  while (parentOf.has(id) && !visited.has(id)) {
+    visited.add(id);
+    const parentId = parentOf.get(id);
+    const parentTarget = targetFor(target, sessionOfFrame.get(parentId) || null);
+    const owner = await cdp(parentTarget, 'DOM.getFrameOwner', { frameId: id }, 3000).catch(() => null);
     if (!owner || !owner.backendNodeId) return null;
-    const rect = await cdp(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId })
-      .then(({ object }) => cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
-        functionDeclaration: 'function(){ const r=this.getBoundingClientRect(); return {x:r.x,y:r.y,bx:this.clientLeft||0,by:this.clientTop||0}; }' }))
-      .then((r) => (r && r.result && r.result.value) || null)
-      .catch(() => null);
+    let rect = null;
+    try {
+      const { object } = await cdp(parentTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, 3000);
+      try {
+        const r = await cdp(parentTarget, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+          functionDeclaration: 'function(){ let r=this.getBoundingClientRect(); if(r.bottom<0||r.top>window.innerHeight){ this.scrollIntoView({block:"center",inline:"center"}); r=this.getBoundingClientRect(); } return {x:r.x,y:r.y,bx:this.clientLeft||0,by:this.clientTop||0}; }' }, 3000);
+        rect = (r && r.result && r.result.value) || null;
+      } finally {
+        await cdp(parentTarget, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+      }
+    } catch { rect = null; }
     if (!rect) return null;
     x += rect.x + (rect.bx || 0);
     y += rect.y + (rect.by || 0);
     depth++;
-    id = parentOf.get(id);
+    id = parentId;
   }
   return { x, y, depth };
 }
@@ -717,6 +777,14 @@ async function clickNode(target, backendNodeId) {
   return !!(r && r.result && r.result.value);
 }
 
+async function focusNode(target, backendNodeId) {
+  const { object } = await cdp(target, 'DOM.resolveNode', { backendNodeId });
+  const r = await cdp(target, 'Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+    functionDeclaration: 'function(){ this.scrollIntoView({block:"center"}); this.focus(); return true; }' });
+  await cdp(target, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+  return !!(r && r.result && r.result.value);
+}
+
 // a command sent to a target that is no longer attached never settles, so every call
 // to the debugger carries a deadline and a stale attachment is cleared before attaching
 async function setUpAttachment(target) {
@@ -726,6 +794,9 @@ async function setUpAttachment(target) {
   // window in front of whatever the owner is doing. Activating the tab is enough.
 
   await cdp(target, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+  // Auto-attach flattened child sessions so out-of-process cross-origin iframes (OOPIFs) are
+  // reachable for accessibility lookup, frame offset calculation and node inspection.
+  await cdp(target, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
   // Pi-owned tabs keep file-chooser interception enabled for the life of the debugger attachment
   // so an unarmed click on a file trigger never opens a native OS file-picker sheet over Pi's
   // window. Never enabled by default on the owner's own tabs (2026-12-11).
@@ -794,6 +865,7 @@ async function releaseIdle() {
       attachedTabs.delete(id);
       paintedTabs.delete(id);
       lastDebuggerUse.delete(id);
+      childSessions.delete(id);
     })();
     releasing.set(id, done);
     return done.finally(() => releasing.delete(id));
@@ -879,6 +951,7 @@ function dropClaim(tabId) {
   attachedTabs.delete(tabId);
   paintedTabs.delete(tabId);
   owners.delete(tabId);
+  childSessions.delete(tabId);
 }
 
 // A dead session takes everything it was filling with it, so the record of the attachment,
@@ -1537,7 +1610,7 @@ async function handle(cmd) {
         return { tabId: id, count: 0, matches: [], emptyDocument: true,
                  note: 'the document has no elements: nothing to match, which is not the same as nothing matching' };
       }
-      return { tabId: id, count: matches.length, matches };
+      return { tabId: id, count: matches.length, matches: matches.map(({ sessionId: _s, ...m }) => m) };
     }
     case 'act': {
       const id = cmd.tabId || (await lastUsedTab(cmd.piSession));
@@ -1557,12 +1630,12 @@ async function handle(cmd) {
           // the frame answers for itself: a plain button is clicked without a ceremony, a
           // submit still needs the yes, and a frame that cannot answer is not a "no"
           if (!approvedOf(cmd)) {
-            const facts = await withDebugger(id, (target) => nodeProbe(target, hit.backendNodeId)).catch(() => null);
+            const facts = await withDebugger(id, (target) => nodeProbe(targetFor(target, hit.sessionId), hit.backendNodeId)).catch(() => null);
             const irreversible = approvalRefusal(facts, hit.name);
             if (irreversible) return { tabId: id, ...irreversible, where: 'inside a frame' };
           }
           if (cmd.confirm !== true && !approvedOf(cmd)) {
-            const facts = await withDebugger(id, (target) => nodeProbe(target, hit.backendNodeId)).catch(() => null);
+            const facts = await withDebugger(id, (target) => nodeProbe(targetFor(target, hit.sessionId), hit.backendNodeId)).catch(() => null);
             const no = submitRefusal(facts, hit.name);
             if (no) return { tabId: id, ...no, where: 'inside a frame' };
             // a control that belongs to the frame's form, as before: a link or a plain element
@@ -1592,7 +1665,7 @@ async function handle(cmd) {
             // that did not happen is reported as one that did not, with the reason it failed
             const since = Date.now();
             let why;
-            const viaTree = await withDebugger(id, (target) => clickNode(target, hit.backendNodeId), { retry: false })
+            const viaTree = await withDebugger(id, (target) => clickNode(targetFor(target, hit.sessionId), hit.backendNodeId), { retry: false })
               .catch((e) => { why = String((e && e.message) || e); return false; });
             lastUsed.set(id, Date.now());
             if (viaTree !== true) {
@@ -1608,7 +1681,7 @@ async function handle(cmd) {
         // returned above, where the point belongs to the frame and the top document at that
         // point holds the iframe element rather than this control.
         if (hit.backendNodeId) {
-          const seen = await withDebugger(id, (target) => nodeAtPoint(target, hit.backendNodeId,
+          const seen = await withDebugger(id, (target) => nodeAtPoint(targetFor(target, hit.sessionId), hit.backendNodeId,
             { x: Math.round(hit.box.x + hit.box.width / 2), y: Math.round(hit.box.y + hit.box.height / 2) }))
             .catch(() => null);
           if (seen && seen.ok === false) return intercepted(id, seen);
@@ -1620,10 +1693,24 @@ async function handle(cmd) {
       }
       if (action === 'type') {
         if (cmd.confirm !== true) return { tabId: id, ok: false, refused: 'submit', why: 'typing into a control can submit it', fix: 'call again with confirm: true' };
-        await trustedClick(id, hit.box).catch(() => undefined);
+        let clickBox = hit.box;
+        let where;
+        if (hit.inFrame) {
+          const off = await withDebugger(id, (target) => frameOffset(target, hit.frameId)).catch(() => null);
+          if (off) {
+            clickBox = { x: off.x + hit.box.x, y: off.y + hit.box.y, width: hit.box.width, height: hit.box.height };
+            where = 'inside a frame, ' + off.depth + ' deep';
+          } else if (hit.backendNodeId) {
+            clickBox = null;
+            where = 'inside a frame';
+            await withDebugger(id, (target) => focusNode(targetFor(target, hit.sessionId), hit.backendNodeId)).catch(() => undefined);
+          }
+        }
+        if (clickBox) await trustedClick(id, clickBox).catch(() => undefined);
         await new Promise((r) => setTimeout(r, 100));
         const out = await trustedKeys(id, cmd.text || '', false).catch((e) => ({ why: String(e.message || e) }));
-        return { tabId: id, ok: !out.why, action, what: { role: hit.role, name: hit.name }, ...out };
+        lastUsed.set(id, Date.now());
+        return { tabId: id, ok: !out.why, action, what: { role: hit.role, name: hit.name }, ...(where ? { where } : {}), ...out };
       }
       return { tabId: id, ok: false, why: 'unknown action ' + action };
     }
@@ -2623,8 +2710,14 @@ async function handle(cmd) {
       // waits for the owner; unconfirmed, it is refused as a submit below
       if (cmd.submit && cmd.confirm === true && !approvedOf(cmd)) {
         const byField = cmd.selector && cmd.selector !== 'focused' && cmd.into !== 'focused';
-        const held = await run(id, submitProbe, [byField ? { irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }
+        let held = await run(id, submitProbe, [byField ? { irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }
           : { irreversible: IRREVERSIBLE_SRC, by: 'focus' }]).catch(() => null);
+        if (byField && (!held || !held.matched) && cmd.frames !== false) {
+          const fHits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true },
+            func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }] }).catch(() => []);
+          const fMatch = (fHits || []).find((h) => h.result && h.result.matched === 1);
+          if (fMatch) held = fMatch.result;
+        }
         const irreversible = approvalRefusal(held, cmd.selector, { keys: true });
         if (irreversible) return { tabId: id, ...irreversible };
       }
@@ -2666,6 +2759,35 @@ async function handle(cmd) {
           const r = el.getBoundingClientRect();
           return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, bottom: r.bottom, vh: window.innerHeight };
         }, [cmd]).catch(() => null);
+        if (!rect && cmd.frames !== false) {
+          // fall back across iframes (including cross-origin OOPIFs) when nothing matches in the top document
+          const fHits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true },
+            func: submitProbe, args: [{ irreversible: IRREVERSIBLE_SRC, by: 'selector', selector: cmd.selector }] }).catch(() => []);
+          const fHit = (fHits || []).find((h) => h.result && h.result.matched === 1);
+          if (fHit) {
+            if (!approvedOf(cmd)) {
+              if (cmd.confirm !== true) {
+                const no = submitRefusal(fHit.result, cmd.selector);
+                if (no) { lastUsed.set(id, Date.now()); return { tabId: id, ...no, where: 'frame ' + fHit.frameId }; }
+              }
+              const irreversible = approvalRefusal(fHit.result, cmd.selector, { keys: !!cmd.submit });
+              if (irreversible) { lastUsed.set(id, Date.now()); return { tabId: id, ...irreversible, where: 'frame ' + fHit.frameId }; }
+            }
+            const focused = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [fHit.frameId] },
+              func: (sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return false;
+                el.scrollIntoView({ block: 'center' });
+                el.focus();
+                return true;
+              }, args: [cmd.selector] }).then((r) => !!(r && r[0] && r[0].result)).catch(() => false);
+            if (!focused) { lastUsed.set(id, Date.now()); return { tabId: id, ok: false, why: 'no element for ' + cmd.selector }; }
+            await new Promise((r) => setTimeout(r, 80));
+            const out = await trustedKeys(id, cmd.text || '', !!cmd.submit).catch((e) => ({ trusted: false, why: String(e.message || e) }));
+            lastUsed.set(id, Date.now());
+            return { tabId: id, where: 'frame ' + fHit.frameId, ...out };
+          }
+        }
         if (!rect) { lastUsed.set(id, Date.now()); return { tabId: id, ok: false, why: 'no element for ' + cmd.selector }; }
         // a hidden editor can sit at y = -9983, where the centre of its box is not a
         // place a click can reach: the click lands nowhere and the typing after it is lost
@@ -2686,9 +2808,10 @@ async function handle(cmd) {
         lastUsed.set(id, Date.now());
         return { tabId: id, ...out };
       }
-      const out = await run(id, (spec) => {
+      const typeInFrame = (spec) => {
         const el = document.querySelector(spec.selector);
-        if (!el) return { ok: false, why: 'no element for ' + spec.selector };
+        if (!el) return { ok: false, notFound: true, why: 'no element for ' + spec.selector };
+        el.scrollIntoView({ block: 'center' });
         const r0 = el.getBoundingClientRect();
         if (r0.bottom < 0 || r0.top > window.innerHeight) {
           return { ok: false, refused: 'offscreen', why: 'the element is outside the viewport',
@@ -2696,7 +2819,6 @@ async function handle(cmd) {
                    fix: 'use into:"focused" after focusing the editor, or scroll it into view first' };
         }
         el.focus();
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
         const text = spec.text == null ? '' : String(spec.text);
         const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -2709,8 +2831,20 @@ async function handle(cmd) {
           el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
           return { ok: true, submitted: 'enter' };
         }
-        return { ok: true, value: el.value.slice(0, 80) };
-      }, [cmd]).catch((e) => ({ ok: false, why: String(e.message || e) }));
+        return { ok: true, value: String(el.value || '').slice(0, 80) };
+      };
+      let out = await run(id, typeInFrame, [cmd]).catch((e) => ({ ok: false, why: String(e.message || e) }));
+      if (out && out.notFound && cmd.frames !== false) {
+        const fHits = await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true },
+          func: (sel) => document.querySelectorAll(sel).length, args: [cmd.selector] }).catch(() => []);
+        const fHit = (fHits || []).find((h) => h.frameId !== 0 && h.result === 1);
+        if (fHit) {
+          const fOut = await chrome.scripting.executeScript({ target: { tabId: id, frameIds: [fHit.frameId] },
+            func: typeInFrame, args: [cmd] }).then((r) => (r && r[0] && r[0].result) || null).catch((e) => ({ ok: false, why: String(e.message || e) }));
+          if (fOut) out = { ...fOut, where: 'frame ' + fHit.frameId };
+        }
+      }
+      if (out && out.notFound) delete out.notFound;
       lastUsed.set(id, Date.now());
       return { tabId: id, ...out };
     }
@@ -3021,7 +3155,7 @@ async function handle(cmd) {
             // the tree reaches controls the document's selectors cannot, inside shadow roots and
             // frames, so the node itself is asked whether a press would submit a form or cannot be undone
             if (!approvedOf(cmd)) {
-              const facts = await withDebugger(id, (target) => nodeProbe(target, only.backendNodeId)).catch(() => null);
+              const facts = await withDebugger(id, (target) => nodeProbe(targetFor(target, only.sessionId), only.backendNodeId)).catch(() => null);
               if (cmd.confirm !== true) {
                 const no = submitRefusal(facts, only.name);
                 if (no) return { tabId: id, ...no, where: 'accessibility tree' };
@@ -3032,7 +3166,7 @@ async function handle(cmd) {
             // the element is clicked for real, so a retry would click it a second time
             const since = Date.now();
             let why;
-            const clicked = await withDebugger(id, (target) => clickNode(target, only.backendNodeId), { retry: false })
+            const clicked = await withDebugger(id, (target) => clickNode(targetFor(target, only.sessionId), only.backendNodeId), { retry: false })
               .catch((e) => { why = String((e && e.message) || e); return false; });
             lastUsed.set(id, Date.now());
             if (clicked !== true) {
